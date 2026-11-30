@@ -277,7 +277,7 @@ GPU workstation: RealSense ×2 (USB 3), SpaceMouse, teleop_sm.py / minimal.py, �
 ```bash
 meshcat-server &                      # note the port it prints
 python -m src.real.teleop_sm -p 6000 --furniture one_leg \
-  --save_dir $DATA_DIR_RAW/raw/diffik/real/one_leg_real/teleop/low/success
+  --save_dir $DATA_DIR_RAW/raw/diffik/real/one_leg/teleop/med/success
 ```
 
 - **One demo per launch**, written only when you end the episode with the success key. There is no failure folder; review demos afterwards and delete bad ones.
@@ -297,7 +297,7 @@ What gets recorded (the format `process_pickles` expects; keep it if you rewrite
 Then process it into D_real:
 
 ```bash
-python -m src.data_processing.process_pickles -c diffik -d real -f one_leg_real -s teleop -r low -o success
+python -m src.data_processing.process_pickles -c diffik -d real -f one_leg -s teleop -r med -o success
 ```
 
 ### Marking the insertion start
@@ -668,7 +668,7 @@ Start the server on the RT PC (`python -m src.real.fr3.server`), then run short 
 1. `meshcat-server &`, then run `teleop_sm.py` as in §6 (one launch per demo, `t` to save, `n` to discard).
 2. After the first demo, process it and look at it before collecting more:
    ```bash
-   python -m src.data_processing.process_pickles -c diffik -d real -f one_leg_real -s teleop -r low -o success
+   python -m src.data_processing.process_pickles -c diffik -d real -f one_leg -s teleop -r med -o success
    ```
    Check the camera order, that the colors look natural, and that actions are small and smooth. Use the viewers in [DATA_GUIDE.md](DATA_GUIDE.md) §9.
 3. Collect 10–40 demos, varying the initial part poses as in the evaluation grid. Re-process at the end and run the coverage check (§6).

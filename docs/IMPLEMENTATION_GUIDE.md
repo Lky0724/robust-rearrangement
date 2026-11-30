@@ -322,21 +322,21 @@ python -m src.data_processing.process_pickles -c diffik -d sim -f one_leg_render
 ```bash
 meshcat-server &    # note the port it prints
 python -m src.real.teleop_sm -p 6000 --furniture one_leg \
-  --save_dir $DATA_DIR_RAW/raw/diffik/real/one_leg_real/teleop/low/success
+  --save_dir $DATA_DIR_RAW/raw/diffik/real/one_leg/teleop/med/success
 ```
 - **What it does:** records **one demo per launch**. It streams both cameras and sends your SpaceMouse commands to the Franka at 10 Hz; `-p` is the meshcat port used for visualization.
   - The pickle is written only when you end the episode with the success key, so rerun the command for each demo.
 - **Reads:** SpaceMouse input, the two RealSense streams and the robot state.
 - **Writes:** `<save_dir>/<timestamp>.pkl`, containing full-resolution wrist and front images, robot state and delta actions.
   - Pointing `--save_dir` at the raw-data layout, as above, means 4b finds the files without any moving.
-  - `low` here is only a folder label.
+  - `med` here is only a folder label, matching the `med` sim rollouts that make D_synth.
 
 **4b. Process into D_real**
 ```bash
-python -m src.data_processing.process_pickles -c diffik -d real -f one_leg_real -s teleop -r low -o success
+python -m src.data_processing.process_pickles -c diffik -d real -f one_leg -s teleop -r med -o success
 ```
-- **Reads:** `$RAW/diffik/real/one_leg_real/teleop/low/success/*.pkl`
-- **Writes:** `$PROC/diffik/real/one_leg_real/teleop/low/success.zarr`. Images are resized and cropped to 240×320, the same way as the sim data.
+- **Reads:** `$RAW/diffik/real/one_leg/teleop/med/success/*.pkl`
+- **Writes:** `$PROC/diffik/real/one_leg/teleop/med/success.zarr`. Images are resized and cropped to 240×320, the same way as the sim data.
 
 **Coverage check:** plot real and sim action xyz on top of each other (Fig. 19, notebook `07_real_vs_sim_state_action_space`). Sim actions should cover the real ones; if they don't, widen the stage-3 randomization before training.
 
@@ -344,9 +344,9 @@ python -m src.data_processing.process_pickles -c diffik -d real -f one_leg_real 
 
 **5a. Co-train**
 ```bash
-python -m src.train.bc +experiment=image/real_ol_cotrain actor/diffusion_model=transformer \
-  task='[one_leg_real,one_leg_render_rppo,one_leg_render_demos]' environment='[real,sim]' \
-  demo_source='[teleop,rollout]' randomness='[low,med]' \
+PATHS=diffik/real/one_leg/teleop/med/success.zarr,diffik/sim/one_leg_render_rppo/rollout/med/success.zarr,diffik/sim/one_leg_render_demos/teleop/med/success.zarr
+python -m src.train.bc +experiment=image/real_ol_cotrain actor/diffusion_model=transformer task=one_leg \
+  "data.data_paths_override=[$PATHS]" \
   training.batch_size=256 lr_scheduler.warmup_steps=1000 lr_scheduler.encoder_warmup_steps=5000 \
   wandb.entity=<you> wandb.project=<your-project> dryrun=false
 ```
@@ -362,15 +362,17 @@ python -m src.train.bc +experiment=image/real_ol_cotrain actor/diffusion_model=t
   - Already matching: batch size 256 (kept explicit in the command), 500k gradient steps (5000 epochs × 100 steps), policy/encoder LR (1e-4 / 1e-5, cosine), weight decay (1e-3), transformer (8 layers, 4 heads, 256-d embedding, attention dropout 0.3, causal), R3M ResNet18 encoders with 128-d projection.
   - Batch 256 with two image encoders may not fit a small GPU. A smaller batch runs, but it no longer matches the paper.
   - **Not reachable by overrides:** the camera augmentations are hard-coded in `src/common/vision.py`. They use Gaussian-blur σ ∈ (0.01, 2.0) where Tables XI–XII say (0.01, 1.2), and they have no random erasing where Table XI says p = 0.2 on the front camera. The config also turns on `feature_layernorm` and `front_camera_dropout: 0.1`, which the paper doesn't list. The authors' final script (`slurm/bc/cannon/real_ol_demo_scaling/7_ol_cotrain.sh`) additionally passes `training.clip_grad_norm=true`.
-- **Reads:** every `$PROC/diffik/<environment>/<task>/<demo_source>/<randomness>/success.zarr` that exists across all combinations of the listed values. Combinations with no folder are skipped. Here that is:
-  - `real/one_leg_real/teleop/low`
+- **Reads:** the zarrs listed in `PATHS`, relative to `$PROC`:
+  - `real/one_leg/teleop/med`
   - `sim/one_leg_render_rppo/rollout/med`
   - `sim/one_leg_render_demos/teleop/med`
+
+  They're listed explicitly because D_real shares the task name `one_leg` with the state-only sim demos. A list-valued lookup such as `task='[one_leg,…]' environment='[real,sim]'` loads every existing combination, so it would also pull in `sim/one_leg/teleop/med`. `task=one_leg` is still required (`base.yaml` makes it mandatory) but only labels the run here.
   
   Check the `Using data from …` line at startup to confirm which zarrs were loaded.
 - **Writes:** the same layout as 1c, `outputs/<date>/<time>/models/<run>/`. Image training doesn't run sim evaluations, so there is no `best_success_rate` checkpoint: you get `actor_chkpt_best_test_loss.pt`, `actor_chkpt_last.pt`, and a numbered `actor_chkpt_<epoch>.pt` every 250 epochs. These stay local: training only uploads `best_success_rate` checkpoints, so this run uploads none (see gotcha 9 in §6).
   - **Keep WandB online, or `wandb sync` offline runs:** the deployment script loads weights from WandB only.
-- **Real-only baseline:** the same command with `task=one_leg_real environment=real demo_source=teleop randomness=low`.
+- **Real-only baseline:** the same command with `PATHS=diffik/real/one_leg/teleop/med/success.zarr`.
 
 **5b. Deploy**
 ```bash

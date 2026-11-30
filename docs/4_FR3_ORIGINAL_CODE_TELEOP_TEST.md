@@ -770,7 +770,7 @@ git diff src/real/teleop_sm.py
 | `` ` `` key: insertion mark | Records `skills` in each episode: 1 on the step recorded after a `` ` `` press, 0 elsewhere. Marks the insertion start so `segment_demos.py` can cut insert and screw out of the full demo later. See [4_REAL_ROBOT_FR3_GUIDE.md](4_REAL_ROBOT_FR3_GUIDE.md) §6 |
 | `--twist_deadzone` option, default `0.5` | Keeps the leg vertical while screwing. While you twist the SpaceMouse cap (rotation about z), the other five axes are ignored unless pushed past this value (SpaceMouse values run from -1 to 1). Twisting counts once the twist reaches the value or is the strongest input, so a slight accidental twist during a normal move changes nothing. `0` turns it off |
 | `--max_twist_speed` option, default = `--max_rot_speed` | Speed of the twist (rotation about z, for screwing) on its own; tilts keep `--max_rot_speed`. Same units as `--max_rot_speed`: at full deflection the **command** turns at value × 4 rad/s (the SpaceMouse rotation scalar), e.g. 0.6 → 138°/s. **The arm follows only about 30% of it** (measured on 2026-11-24: 2–4° per step for 7–14° commanded, the same ratio in free space, while screwing, and in the authors' data), because the target is re-anchored to the measured pose every step and joint 7 has the softest gains (Kq 40, Kqd 8). So the real twist rate is about 0.3 × the command and grows linearly with the value; the authors' 0.7 gave about 58°/s while screwing. The script prints both rates at startup and warns when a full twist asks joint 7 for more than 10 Nm (FR3 limit 12 Nm; 0.7 gives about 11 Nm) |
-| `--interp_hz` option, default `0` (off) | Smooths the stop-and-go motion. Without it, each 10 Hz step sends one joint target and the 1 kHz impedance controller jumps toward it, so the arm speeds up and slows down 10 times per second, more visibly at higher speeds. With e.g. `--interp_hz 50`, the same joint target (rdt's diff-IK, computed once per step) is reached through a ramp of sub-targets over the first 70% of the step, sent while the loop would otherwise sleep. Decisions and recording stay at 10 Hz and the recorded data format is unchanged, but the arm moves differently for the same input: use the same setting for every D_real demo and in deployment (`minimal.py` doesn't have it yet). The end-of-run summary adds the sub-targets per step, send time and the share of ramps that finished. Tested offline with a stand-in robot only |
+| `--interp_hz` option, default `0` (off) | Smooths the stop-and-go motion. Without it, each 10 Hz step sends one joint target and the 1 kHz impedance controller jumps toward it, so the arm speeds up and slows down 10 times per second, more visibly at higher speeds. With e.g. `--interp_hz 50`, the same joint target (rdt's diff-IK, computed once per step) is reached through a ramp of sub-targets over the first 70% of the step, sent while the loop would otherwise sleep. Decisions and recording stay at 10 Hz and the recorded data format is unchanged, but the arm moves differently for the same input: use the same setting for every D_real demo and in deployment (`minimal.py` doesn't have it yet). The end-of-run summary adds the sub-targets per step, send time and the share of ramps that finished. Tested offline with a stand-in robot only. **Not used for D_real for now:** without it, the real arm covers about 0.3 of each step's command, close to the sim rollouts that make D_synth (about 0.26 for position and 0.39 for rotation, measured on one rollout on 2026-11-25), and interpolation would change that ratio |
 | `--show_cameras` option | Opens a live window with the wrist and front cameras side by side (details below). Off by default |
 | Loop timing | At the end of every run, prints the time each 10 Hz step took and how many steps started late (details below) |
 
@@ -1139,14 +1139,14 @@ meshcat-server
 conda activate polymetis-local
 cd ~/ResiP
 python -u -m src.real.teleop_sm_fr3 -p 6000 --furniture one_leg \
-    --save_dir $DATA_DIR_RAW/raw/diffik/real/one_leg_real/teleop/low/success \
-    --max_pos_speed 0.10 --max_rot_speed 0.3 --show_cameras \
+    --save_dir $DATA_DIR_RAW/raw/diffik/real/one_leg/teleop/med/success \
+    --max_pos_speed 0.25 --max_rot_speed 0.4 --show_cameras \
     2>&1 | tee -i ~/fr3_logs/teleop_$(date +%F_%H%M%S).log
 ```
 ⚠️ The arm drives to home as soon as this starts (§9). Make sure the path is clear first.
 
 - **`--show_cameras`:** live wrist and front view (§8.2). Drop it to run without the window.
-- **Speed limits:** `--max_pos_speed 0.10 --max_rot_speed 0.3` give at most about 1.8 cm and 7° per 10 Hz step at full SpaceMouse deflection. Use `--max_rot_speed 0.2` to be more careful near singular poses (FR3_POLYMETIS_SAFETY_REVIEW.md).
+- **Speed limits:** `--max_pos_speed 0.25 --max_rot_speed 0.4` command at most about 4.5 cm and 9° (tilts) per 10 Hz step at full SpaceMouse deflection; the twist uses `--max_twist_speed` (default 0.8, about 18° per step). The arm follows only part of each step's command (about 30% for rotations, §8.2). Use `--max_rot_speed 0.2` to be more careful near singular poses (FR3_POLYMETIS_SAFETY_REVIEW.md). `process_pickles.py` clips each axis of a step's position command to ±2.5 cm, so only partial deflection ends up in the data unchanged.
 - **`--save_dir`:** points at the real dataset. For a test run, use `scratch/fr3_teleop_test` instead.
 - **Logging options:** `python -u`, `PYTHONUNBUFFERED=1` and `stdbuf -oL -eL` keep the output live on screen when it goes through `tee`. `tee -i` keeps writing the log while you press Ctrl+C, so the last lines aren't lost.
 - **End of an episode:** press `t` to save or `n` to discard. Nothing is saved otherwise: if the robot stops, the script crashes on its next command (`Tried to perform a controller update with no controller running.`) and the episode is lost.
@@ -1159,7 +1159,7 @@ Use the `resip` env, not the Polymetis one. The robot and servers don't need to 
 ```bash
 conda activate resip
 cd ~/ResiP
-P=$DATA_DIR_RAW/raw/diffik/real/one_leg_real/teleop/low/success/<timestamp>.pkl
+P=$DATA_DIR_RAW/raw/diffik/real/one_leg/teleop/med/success/<timestamp>.pkl
 
 python scripts/visualize_data.py info  $P             # length, NaNs, gap between commanded and actual position
 python scripts/visualize_data.py video $P --fps 10    # wrist | front side by side, in real time

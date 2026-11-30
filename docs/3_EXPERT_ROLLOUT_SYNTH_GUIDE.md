@@ -385,10 +385,10 @@ done
 - **Writes:** `$PROC/diffik/sim/one_leg_render_rppo/rollout/med/success/part_{0..4}.zarr`, the Stage 1 schema. Images are already 240×320, so they're stored as is. `action/pos` is rebuilt from the (now correctly clipped) deltas, and the gripper action becomes ±1.
 - Only with the §4.1 fix (in the repo since 2026-11-30). Re-process anything you processed before it with `--overwrite`.
 
-**Loading the chunks in Stage 5.** `get_processed_paths` only finds `…/success.zarr`, not `…/success/part_k.zarr`, so the list-valued `task=… demo_source=…` command of the Implementation Guide (5a) won't pick up the chunks. Pass all zarrs explicitly instead (paths relative to `$PROC`):
+**Loading the chunks in Stage 5.** `get_processed_paths` only finds `…/success.zarr`, not `…/success/part_k.zarr`, so a list-valued `task=… demo_source=…` lookup won't pick up the chunks. Pass all zarrs explicitly instead, as in 5a of the Implementation Guide (paths relative to `$PROC`):
 
 ```bash
-data.data_paths_override='[diffik/real/one_leg_real/teleop/low/success.zarr,diffik/sim/one_leg_render_rppo/rollout/med/success/part_0.zarr,…,diffik/sim/one_leg_render_rppo/rollout/med/success/part_4.zarr]'
+data.data_paths_override='[diffik/real/one_leg/teleop/med/success.zarr,diffik/sim/one_leg_render_rppo/rollout/med/success/part_0.zarr,…,diffik/sim/one_leg_render_rppo/rollout/med/success/part_4.zarr]'
 ```
 
 Then check the `Using data from …` line at startup.
