@@ -5,6 +5,8 @@ training:
   encoder_lr: ${training.actor_lr}
   clip_grad_norm: false
   clip_sample: true
+  # BF16 autocast for the forward passes in src/train/bc.py; weights, optimizer and
+  # backward stay FP32 (needs a GPU with BF16 support, e.g. RTX 30xx/40xx, A100)
   mixed_precision: false
   
   num_epochs: 10000

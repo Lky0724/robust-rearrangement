@@ -419,7 +419,18 @@ def main(cfg: DictConfig):
 
     early_stop = False
 
-    pbar_desc = f"Epoch ({cfg.task}, {cfg.observation_type}{f', {cfg.vision_encoder.model}' if cfg.observation_type == 'image' else ''})"
+    # BF16 mixed precision: autocast runs convolutions and matmuls in BF16 and keeps
+    # precision-sensitive ops (losses, norms, softmax) in FP32. Weights, optimizer
+    # state and checkpoints stay FP32, and BF16 needs no GradScaler.
+    use_amp = bool(cfg.training.get("mixed_precision", False))
+    if use_amp and not torch.cuda.is_bf16_supported():
+        raise RuntimeError("training.mixed_precision=true needs a GPU with BF16 support")
+    print(f"Mixed precision (BF16 autocast): {'on' if use_amp else 'off'}")
+
+    def autocast():
+        return torch.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=use_amp)
+
+    pbar_desc =f"Epoch ({cfg.task}, {cfg.observation_type}{f', {cfg.vision_encoder.model}' if cfg.observation_type == 'image' else ''})"
 
     tglobal = trange(
         cfg.training.start_epoch,
@@ -449,7 +460,8 @@ def main(cfg: DictConfig):
 
             # Get a batch on device and compute loss and gradients
             batch = dict_to_device(batch, device)
-            loss, losses_log = actor.compute_loss(batch)
+            with autocast():
+                loss, losses_log = actor.compute_loss(batch)
             loss.backward()
 
             # Gradient clipping
@@ -526,7 +538,8 @@ def main(cfg: DictConfig):
                     test_batch = dict_to_device(test_batch, device)
 
                     # Get test loss
-                    test_loss_val, losses_log = actor.compute_loss(test_batch)
+                    with autocast():
+                        test_loss_val, losses_log = actor.compute_loss(test_batch)
 
                     # logging
                     test_loss_cpu = test_loss_val.item()
@@ -614,7 +627,9 @@ def main(cfg: DictConfig):
                     train_sampling_batch = dict_to_device(
                         next(iter(trainloader)), device
                     )
-                    pred_action = actor.action_pred(train_sampling_batch)
+                    with autocast():
+                        pred_action = actor.action_pred(train_sampling_batch)
+                    pred_action = pred_action.float()
                     gt_action = actor.normalizer(
                         train_sampling_batch["action"], "action", forward=False
                     )
@@ -624,7 +639,9 @@ def main(cfg: DictConfig):
                     gt_action = actor.normalizer(
                         val_sampling_batch["action"], "action", forward=False
                     )
-                    pred_action = actor.action_pred(val_sampling_batch)
+                    with autocast():
+                        pred_action = actor.action_pred(val_sampling_batch)
+                    pred_action = pred_action.float()
                     log_action_mse(epoch_log, "val", pred_action, gt_action)
 
             # If using EMA, restore the model
