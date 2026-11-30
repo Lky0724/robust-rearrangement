@@ -102,20 +102,19 @@ def resize_crop(img: Union[np.ndarray, torch.Tensor]):
 
 def clip_quat_xyzw_magnitude(delta_quat_xyzw: np.ndarray, clip_mag=0.35) -> np.ndarray:
     """
-    Clips the rotation magnitude
+    Clips the rotation magnitude of each delta quaternion to clip_mag (rad).
+
+    Accepts a single quaternion (4,) or a batch (..., 4); every quaternion is
+    clipped on its own, the rest are left unchanged.
     """
     assert delta_quat_xyzw.shape[-1] == 4
 
     delta_rotvec = R.from_quat(delta_quat_xyzw).as_rotvec()
 
-    magnitude = np.linalg.norm(delta_rotvec)
-    if magnitude > clip_mag:
-        scale_factor = clip_mag / magnitude
-        delta_rotvec = scale_factor * delta_rotvec
+    magnitude = np.linalg.norm(delta_rotvec, axis=-1, keepdims=True)
+    scale_factor = np.minimum(1.0, clip_mag / np.maximum(magnitude, 1e-8))
 
-    delta_quat_xyzw = R.from_rotvec(delta_rotvec).as_quat()
-
-    return delta_quat_xyzw
+    return R.from_rotvec(scale_factor * delta_rotvec).as_quat()
 
 
 def filter_and_concat_robot_state(robot_state: Dict[str, torch.Tensor]):

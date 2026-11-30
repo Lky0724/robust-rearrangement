@@ -402,7 +402,7 @@ python -m src.real.minimal -p 6000 --save_dir <eval-log-dir> --run-id <proj>/<id
 
 1. **`furniture` → `task` rename.** Commit `af3d1f6` renamed the config key, but `image/base.yaml`, `real_ol_cotrain.yaml` and `scripts/ant_local/*.sh` still use `furniture=`. Pass `task='[...]'` instead, as in `slurm/bc/cannon/real_ol_demo_scaling/7_ol_cotrain.sh`.
 2. **WandB entity.** The experiment configs hard-code `wandb.entity: robust-assembly`. Override it with `wandb.entity=<you>` or use `wandb.mode=offline`.
-3. **Action clipping in processing.** `process_pickles.py` (lines 128–133) clips each step's position change to ±2.5 cm and its rotation change to magnitude 0.35. That is harmless for teleop data, but check how often it triggers on stage-3 rollouts, because it silently changes the expert's actions.
+3. **Action clipping in processing.** `process_pickles.py` (lines 131–139) clips each step's position change to ±2.5 cm and its rotation change to magnitude 0.35. That is harmless for teleop data, but check how often it triggers on stage-3 rollouts, because it silently changes the expert's actions.
 4. **Real teleop saves one demo per launch, and only on success.** `teleop_sm.py` labels the pickle `success=True` and writes it only when you end the episode with the success key. There is no failure folder and no multi-demo loop; review demos afterwards and delete any you're unhappy with.
 5. **Hard-coded hardware details:** camera serials in `serials.py` and D435 intrinsics in `isaac_lab_rerender.py:136`. Set them to your hardware.
 6. **Lab-internal dependency.** The real-robot scripts import the authors' `rdt` package (camera streaming, Polymetis helpers, diff-IK). Expect to replace those calls with your own drivers.

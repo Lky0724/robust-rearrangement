@@ -32,10 +32,11 @@ Pickles:
     writes data/raw/diffik/sim/one_leg/teleop/low/insert/success/*.pkl, which
     process_pickles reads with `--suffix insert --output-suffix insert`
 
-The two routes give the same data except for the rotation actions: process_pickles
-scales the rotations of an episode by one factor that depends on the episode's length
-(see clip_quat_xyzw_magnitude), so the actions of a segmented zarr keep the factor of
-the full demo, and those of a segmented pickle get a larger one. Don't mix the routes.
+The two routes give the same data. Before 2026-11-30 they differed in the rotation
+actions: process_pickles scaled the rotations of an episode by one factor that depended
+on the whole array (see clip_quat_xyzw_magnitude), so a segmented zarr kept the factor
+of the full demo and a segmented pickle got a larger one. Don't mix pickle-route
+segments with zarrs processed before then.
 """
 
 import argparse

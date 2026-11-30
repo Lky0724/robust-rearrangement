@@ -137,9 +137,9 @@ python scripts/replay_in_sim.py …     # DATA_GUIDE §9.3: watch an episode, si
 
 ## 4. Step 3b: required code fixes
 
-Two bugs make the D'_synth zarr wrong or make processing crash. Fix both before running 3e/3f.
+Two bugs make the D'_synth zarr wrong or make processing crash. Fix both before running 3e/3f. The first (§4.1) has been fixed in the repo since 2026-11-30.
 
-### 4.1 Rotation clipping scales the whole episode (`src/data_processing/utils.py`)
+### 4.1 Rotation clipping scales the whole episode (`src/data_processing/utils.py`, fixed 2026-11-30)
 
 `process_pickles.py` clips every delta action: position to ±2.5 cm per axis, rotation to 0.35 rad. The rotation clip is buggy:
 
@@ -151,7 +151,7 @@ if magnitude > clip_mag:
 
 On the example D_synth, this scales **every rotation delta in every episode by 0.071–0.098**. `action/pos` is rebuilt from these deltas, so its rotation targets would sit ~11× closer to the current EE orientation than the teacher commanded. The student would learn to barely rotate. It also affects teleop data: 6 of the 8 local teleop pickles in `$RAW/…/one_leg/teleop/low/success` would be scaled.
 
-Fix (per-step clip):
+Fix (per-step clip, now in `utils.py`):
 
 ```python
 def clip_quat_xyzw_magnitude(delta_quat_xyzw: np.ndarray, clip_mag=0.35) -> np.ndarray:
@@ -383,7 +383,7 @@ done
 
 - **Reads:** `$RAW/diffik/sim/one_leg_render_rppo/rollout/med/success/*.pkl`, in sorted order, so the chunks don't overlap.
 - **Writes:** `$PROC/diffik/sim/one_leg_render_rppo/rollout/med/success/part_{0..4}.zarr`, the Stage 1 schema. Images are already 240×320, so they're stored as is. `action/pos` is rebuilt from the (now correctly clipped) deltas, and the gripper action becomes ±1.
-- Only with the §4.1 fix. Re-process anything you processed before it with `--overwrite`.
+- Only with the §4.1 fix (in the repo since 2026-11-30). Re-process anything you processed before it with `--overwrite`.
 
 **Loading the chunks in Stage 5.** `get_processed_paths` only finds `…/success.zarr`, not `…/success/part_k.zarr`, so the list-valued `task=… demo_source=…` command of the Implementation Guide (5a) won't pick up the chunks. Pass all zarrs explicitly instead (paths relative to `$PROC`):
 
@@ -485,7 +485,7 @@ Then process with `-f one_leg_render_demos -s teleop -r med`. The authors render
 
 ## 12. Known issues, in one place
 
-1. **Whole-episode rotation scaling in processing** (§4.1). Fix before processing anything.
+1. **Whole-episode rotation scaling in processing** (§4.1). Fixed 2026-11-30; re-process zarrs made before then.
 2. **Mismatched image sizes in the Isaac Lab re-renderer** (§4.2). Processing crashes, and full-resolution pickles are ~4× larger.
 3. **Shuffled `-i` and timestamp output names** (§4.3). Not resumable or traceable until changed.
 4. **Processing loads everything into RAM** (§8). Chunk with `--offset/--max-files/--output-suffix`, and point Stage 5 at the chunks with `data.data_paths_override`.
