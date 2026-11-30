@@ -281,7 +281,9 @@ def main(cfg: DictConfig):
         shuffle=True,
         pin_memory=True,
         drop_last=False,
-        persistent_workers=False,
+        # Keep the workers between epochs; restarting them every epoch costs 2-5 s
+        # per 100 steps with image data read from disk (dryrun uses 0 workers)
+        persistent_workers=cfg.data.dataloader_workers > 0,
     )
     trainloader = (
         FixedStepsDataloader(**trainload_kwargs, n_batches=cfg.training.steps_per_epoch)

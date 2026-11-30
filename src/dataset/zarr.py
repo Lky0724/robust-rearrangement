@@ -103,8 +103,10 @@ def combine_zarr_datasets(
         "success": np.zeros(total_episodes, dtype=np.uint8),
         # Domain is 0 for sim, 1 for real
         "domain": np.zeros(total_episodes, dtype=np.uint8),
-        "zarr_idx": np.zeros(total_frames, dtype=np.uint8),
-        "within_zarr_idx": np.zeros(total_frames, dtype=np.uint8),
+        # Frame indices for reading images from disk (load_into_memory=False). These
+        # were uint8, which wrapped every 256 frames and read the wrong images
+        "zarr_idx": np.zeros(total_frames, dtype=np.int64),
+        "within_zarr_idx": np.zeros(total_frames, dtype=np.int64),
     }
     for key in keys:
         combined_data[key] = np.zeros(

@@ -13,11 +13,25 @@ class FixedStepsDataloader(torch.utils.data.DataLoader):
     def __init__(self, *args, n_batches, **kwargs):
         super().__init__(*args, **kwargs)
         self.n_batches = n_batches
+        self._iterator = None
 
     def __iter__(self):
-        endless_dataloader = itertools.cycle(super().__iter__())
+        # Start a new pass (a fresh shuffle) whenever the current one runs out. With
+        # persistent workers the pass carries over to the next call, so the workers
+        # stay up and every sample is seen once per pass; otherwise each call starts
+        # a new pass and its workers stop when the call ends. (itertools.cycle used
+        # to keep a copy of every batch, ~12 GB per epoch for image batches of 256.)
+        iterator = self._iterator if self.persistent_workers else None
         for _ in range(self.n_batches):
-            yield next(endless_dataloader)
+            if iterator is None:
+                iterator = super().__iter__()
+            try:
+                batch = next(iterator)
+            except StopIteration:
+                iterator = super().__iter__()
+                batch = next(iterator)
+            yield batch
+        self._iterator = iterator if self.persistent_workers else None
 
     def __len__(self):
         return self.n_batches
