@@ -41,6 +41,9 @@ def initialize_zarr_store(out_path, full_data_shapes, chunksize=32):
 
     # Initialize datasets with full shapes
     for name, shape, dtype in full_data_shapes:
+        # Non-image arrays are one chunk; an empty array (e.g. parts_poses of real
+        # data) would get chunk size 0, which zarr can't read back
+        one_chunk = tuple(max(s, 1) for s in shape)
         if "color_image" in name:  # Apply compression to image data
             z.create_dataset(
                 name,
@@ -54,11 +57,11 @@ def initialize_zarr_store(out_path, full_data_shapes, chunksize=32):
                 name,
                 shape=shape,
                 dtype=dtype,
-                chunks=shape,
+                chunks=one_chunk,
                 object_codec=JSON(),
             )
         else:
-            z.create_dataset(name, shape=shape, dtype=dtype, chunks=shape)
+            z.create_dataset(name, shape=shape, dtype=dtype, chunks=one_chunk)
 
     return z
 
@@ -467,8 +470,11 @@ if __name__ == "__main__":
         dataset = z[name]
         data = all_data[name]
 
-        for i in trange(0, len(data), chunksize, desc="Writing chunks", leave=False):
-            dataset[i : i + chunksize] = data[i : i + chunksize]
+        # Only the images are chunked along time; every other array is one chunk, so
+        # writing it in pieces would rewrite the whole array once per piece
+        step = chunksize if "color_image" in name else max(len(data), 1)
+        for i in trange(0, len(data), step, desc="Writing chunks", leave=False):
+            dataset[i : i + step] = data[i : i + step]
 
     # Update final metadata
     z.attrs["time_finished"] = datetime.now().astimezone().isoformat()

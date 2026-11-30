@@ -85,7 +85,9 @@ class Dataset:
             self.gripper_width = z["robot_state"][:, -1]
             act = z["action/pos"][:]
             self.act_pos, self.act_grip = act[:, :3], act[:, -1]
-            self.parts = z["parts_poses"][:]
+            # Real and re-rendered zarrs store an empty parts_poses; older ones have
+            # chunks=(0,), which zarr can't read, so check the shape first
+            self.parts = z["parts_poses"][:] if z["parts_poses"].shape[0] > 0 else None
             self.success = z["success"][:].astype(bool)
             self.name = path.parent.name if path.name == "success.zarr" else path.stem
         else:
