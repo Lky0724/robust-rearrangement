@@ -233,13 +233,15 @@ The GPU is compute-bound (~97% utilization) and data loading is essentially free
 | Put the laptop on AC power and its performance power mode | The example GPU ran capped at ~35 W and ~1.3 GHz of 3.1 GHz. Raising the cap is the cheapest possible speedup. | Laptop/vendor-specific. Check `nvidia-smi -q -d POWER,CLOCK` while training. |
 | Stop by hand once `success_rate` plateaus, keeping `num_epochs=400` | The released `one_leg` low checkpoint was saved at epoch 59 = 60k steps (at batch 1024, §7.9). | Keeps the paper's LR schedule. Lowering `num_epochs` instead also shortens the cosine decay. |
 | `rollout.every=20` or `rollout.num_envs=128` | Halves rollout time (~6% of the run). | Fewer or noisier SR points for picking the best checkpoint. |
-| bf16 autocast in the training step | Likely the largest per-step gain on an Ada GPU. | Needs a code change: `training.mixed_precision` exists in the config but nothing reads it. |
+| bf16 autocast in the training step | Likely the largest per-step gain on an Ada GPU. | `training.mixed_precision=true` (implemented 2026-11-30). Measured only on the image policy: 1.39× faster on an RTX 4090, loss and gradients match FP32 ([5_REAL_POLICY_COTRAIN_GUIDE_ZH.md](5_REAL_POLICY_COTRAIN_GUIDE_ZH.md) §7.6). Untested on the state UNet. |
 | Rent a datacenter GPU | Single-GPU job; a few hours instead of ~17–21 h. | — |
 
 What **not** to change for speed:
 
 - **`training.batch_size`**: halving it roughly doubles `it/s` but halves the data per step. It's an optimization setting (paper: 256), not a speed knob.
-- **`data.dataloader_workers`**: no effect. `FixedStepsDataloader` wraps the loader in `itertools.cycle`, which caches the first pass (83 batches) and **replays those same batches in the same order** for the rest of the 1000-step epoch. Only ~83 batches per epoch are actually loaded. It reshuffles only when the next epoch starts. The docstring's "random order every time" doesn't hold.
+- **`data.dataloader_workers`**: little effect for state data, which is in memory and cheap to index. Since 2026-11-30, `FixedStepsDataloader` starts a new pass with a fresh shuffle whenever one runs out, so a 1000-step epoch is ~12 differently shuffled passes of 83 batches, and `bc.py` keeps the training workers alive between epochs. Each window is still seen ~12 times per epoch; what changed is that the batches differ from pass to pass.
+  - **Runs before 2026-11-30 were trained differently.** The loader was wrapped in `itertools.cycle`, which cached the first pass (83 batches) and **replayed those same batches in the same order** for the rest of the epoch, reshuffling only when the next epoch started. The fewer batches per pass, the more repetition: with `training.batch_size=1024` a pass has ~21 batches, replayed ~48 times per epoch. New runs can't be compared step for step with old ones; expect a difference of the order of a seed change (not measured).
+  - Validation draws 50 test batches from a test set of ~5 batches, so it covers the test set ~10 times either way. Before, the same 5 batches were repeated; now each pass is reshuffled. The test loss is the same up to how the last, partial batch is weighted.
 - **`training.steps_per_epoch`**: changes what an "epoch" means (and with it `eval_every`, `rollout.every` and the LR-schedule length), not the speed.
 
 ---
@@ -300,7 +302,7 @@ All `state/*` overlays log to the same wandb project (`${task}-state-${randomnes
 | `data.data_paths_override` | `null` | — | Explicit list of zarr paths, relative to `$DATA_DIR_PROCESSED/processed`, bypassing the path built from the fields above. |
 | `data.data_subset` | `null` | — | Load only the first N episodes. `dryrun` sets 5. |
 | `data.test_split` | 0.05 | — | Fraction of **windows** held out for validation (§2.1). |
-| `data.dataloader_workers` | 16 | — | DataLoader worker processes. Barely matters (§6). |
+| `data.dataloader_workers` | 16 | — | DataLoader worker processes. Training workers stay alive between epochs (since 2026-11-30). Barely matters for state data (§6). |
 | `obs_horizon` | 1 | 1 | Observation steps per sample. Top-level; `data.*` and `actor.*` copy it. |
 | `pred_horizon` | 32 | 32 | Actions predicted per chunk. |
 | `action_horizon` | 8 | 8 | Actions executed per chunk before replanning. Also sets end-of-episode padding. |
