@@ -229,12 +229,14 @@ S=diffik/sim/one_leg_render_fr3/rollout/med/success
 PATHS="$R/part_0.zarr,$R/part_1.zarr$(for k in $(seq 0 19); do printf ",$S/part_$k.zarr"; done)"
 ```
 
+`task=one_leg` 必须写上：`base.yaml` 要求必须给 `task`，而 `real_ol_cotrain.yaml` 只有旧键名 `furniture`，漏掉的话训练循环一开始就会报 `Missing mandatory value: task`。数据已经由 `data_paths_override` 指定，`task` 在这里只用作标签。
+
 WandB entity 用以前训练时用的 `kaiyuan-luo-agile-agile-robots`。co-train 和对照组放在同一个 project `one_leg-real-cotrain` 里，方便对比。
 
 ### 7.3 冒烟测试（几分钟）
 
 ```bash
-python -m src.train.bc +experiment=image/real_ol_cotrain actor/diffusion_model=transformer \
+python -m src.train.bc +experiment=image/real_ol_cotrain actor/diffusion_model=transformer task=one_leg \
   "data.data_paths_override=[$PATHS]" data.load_into_memory=false \
   training.batch_size=256 lr_scheduler.warmup_steps=1000 lr_scheduler.encoder_warmup_steps=5000 \
   training.clip_grad_norm=true \
@@ -245,56 +247,88 @@ python -m src.train.bc +experiment=image/real_ol_cotrain actor/diffusion_model=t
 `dryrun=true` 会关掉 WandB，每个 zarr 只读前 5 条，每个 epoch 只跑 10 步，并且不用 worker。看两件事：
 
 - `Using data from …` 列出 22 个 zarr（这里只读了部分数据，所以 episode 数不是 533）。
+- 2026-11-30 实测：模型共 31.52M 参数（两个图像编码器各 11.18M，diffusion 主干 9.04M）。第一次运行会从 Google Drive 下载 R3M 权重（330 MB，存到 `~/.r3m/r3m_18/`），以后不用再下。
 - 显存够不够：另开一个终端运行 `nvidia-smi`。如果出现 CUDA OOM，正式训练时改成 `training.batch_size=128`。
 
 ### 7.4 正式 co-train
 
+用 BF16 混合精度（`training.mixed_precision=true`，见 7.6）：
+
 ```bash
-python -m src.train.bc +experiment=image/real_ol_cotrain actor/diffusion_model=transformer \
+python -m src.train.bc +experiment=image/real_ol_cotrain actor/diffusion_model=transformer task=one_leg \
   "data.data_paths_override=[$PATHS]" data.load_into_memory=false \
   training.batch_size=256 lr_scheduler.warmup_steps=1000 lr_scheduler.encoder_warmup_steps=5000 \
-  training.clip_grad_norm=true \
+  training.clip_grad_norm=true training.mixed_precision=true \
   wandb.entity=kaiyuan-luo-agile-agile-robots wandb.project=one_leg-real-cotrain \
-  wandb.name=cotrain-real45-synth488 \
+  wandb.name=cotrain-real45-synth488-bf16 \
   dryrun=false
 ```
+
+要按论文的 FP32 训练，就去掉 `training.mixed_precision=true`，并换一个 `wandb.name`。
 
 - **模型**：两个 ResNet18 图像编码器（R3M 预训练权重）加 transformer diffusion 主干。观测是 `robot_state` 和两张图，不用零件位姿。输出绝对末端位姿（`control_mode: pos`）。
 - **`data.data_paths_override`**：必须用它列出所有 zarr，路径相对于 `$DATA_DIR_PROCESSED/processed`。按 task/environment 自动查找只认 `success.zarr`，找不到 `part_k.zarr`，还会把 state-only 的 `sim/one_leg` 数据混进来。
 - **`data.load_into_memory=false`**：默认会把全部图像读进内存，约 100 GB，超过 61 GB。关掉后只把非图像数据放进内存，图像每个样本从 zarr 读一帧（所以处理时要用 `--chunk-size 1`）。
 - **学习率预热和梯度裁剪**：两个 warmup 和论文 Table X 一致。`clip_grad_norm` 来自作者最终的训练脚本。
 - **batch 256** 放不下 24 GB 时改成 `training.batch_size=128`，但就和论文设置不一样了。
-- **启动后确认**：`Using data from …` 列出 22 个 zarr，`Loading dataset of N episodes` 中 N = 533。
+- **启动后确认**：`Using data from …` 列出 22 个 zarr，`Loading dataset of N episodes` 中 N = 533，并打印 `Mixed precision (BF16 autocast): on`。
 - **WandB 保持在线**：部署脚本只从 WandB 加载权重。
-- **时长**：5000 个 epoch × 100 步，共 50 万步。在 4090 上没有实测过，很可能要以天计。中途在 WandB 上看 test loss 曲线，判断要不要提前停。
+- **每次训练用不同的 `wandb.name`**：名字重复不会覆盖任何文件（每次训练有自己的 Hydra 输出目录和 WandB run ID），但 WandB 上会分不清。而且用 `wandb.continue_run_id` 续训时，[bc.py](../src/train/bc.py) 会按名字在 `outputs/*/*/models/<名字>/` 里找修改时间最新的 `actor_chkpt_last.pt`，重名时可能加载到另一次训练的 checkpoint。
+- **时长**：5000 个 epoch × 100 步，共 50 万步。实测 FP32 约 53 小时，BF16 约 38 小时（7.6）。中途在 WandB 上看 test loss 曲线，判断要不要提前停。
 
 ### 7.5 只用真实数据的对照组
 
 ```bash
-python -m src.train.bc +experiment=image/real_ol_cotrain actor/diffusion_model=transformer \
+python -m src.train.bc +experiment=image/real_ol_cotrain actor/diffusion_model=transformer task=one_leg \
   "data.data_paths_override=[$R/part_0.zarr,$R/part_1.zarr]" data.load_into_memory=false \
   training.batch_size=256 lr_scheduler.warmup_steps=1000 lr_scheduler.encoder_warmup_steps=5000 \
-  training.clip_grad_norm=true \
+  training.clip_grad_norm=true training.mixed_precision=true \
   wandb.entity=kaiyuan-luo-agile-agile-robots wandb.project=one_leg-real-cotrain \
-  wandb.name=realonly-real45 \
+  wandb.name=realonly-real45-bf16 \
   dryrun=false
 ```
 
-启动时 N 应为 45。两个正式训练都要占满整块 4090，只能一个跑完再跑另一个。最后看 Real+Sim 在真机上是否比 Real-only 成功率高；论文里 40 条 real demo 时分别是 5–6/10 和 2–3/10。
+启动时 N 应为 45。对照组要和 co-train 用同样的精度，否则两者的差别里会混进精度的影响。两个正式训练都要占满整块 4090，只能一个跑完再跑另一个。最后看 Real+Sim 在真机上是否比 Real-only 成功率高；论文里 40 条 real demo 时分别是 5–6/10 和 2–3/10。
 
 ### 7.6 在 4090 上的性能
 
-以下是 2026-11-30 的实测或代码检查结果。GPU 每一步要多久还没测。
+以下是 2026-11-30 的实测结果（FP32 是正式训练跑了约 40 个 epoch 后的数字）。
 
 | 方面 | 情况 |
 |---|---|
+| FP32 速度 | 每步约 380 ms（2.63 步/秒），每个 epoch 约 38.5 秒，5000 个 epoch 约 53 小时。瓶颈在 GPU |
+| FP32 显存和利用率 | 训练进程 18.0 GB（加上远程桌面共 18.6 / 24.5 GB）；GPU 利用率 100%，功耗约 240 / 450 W |
+| BF16 速度 | 每步约 274 ms（3.65 步/秒），比 FP32 快 1.39 倍，50 万步约 38 小时 |
 | 数据加载 | 20 个 worker、batch 256，稳定在约 45 ms 一个 batch（约 5700 个样本/秒）。每个样本要从两个 zarr 各解压一帧 |
 | worker 启动 | 只有第一个 epoch 要等约 2.9 秒，之后每个 epoch 的第一个 batch 约 0.04 秒 |
 | 内存 | 读数据部分让可用内存下降约 13.5 GB，主要是 20 个 worker 和预取的 batch。加上机器上已占的约 19 GB，离 `systemd-oomd` 的界限还有余量 |
-| 计算精度 | 全部 FP32，TF32 在 `bc.py` 里关掉了，没有混合精度。4090 的 BF16 算力约为 FP32 的 2 倍，打开混合精度大概能快 1.5–2 倍，但会改变数值、偏离论文设置，建议在第一个模型训出来之后再试 |
-| 显存 | 两个 ResNet18 在 224×224 下处理 batch 256，估计 24 GB 够用，用冒烟测试确认 |
 
-只要 GPU 每步慢于约 45 ms，数据加载就不是瓶颈。FP32 下估计是这种情况。如果以后打开 BF16，GPU 变快后数据加载可能会拖后腿，到时可以试着增加 `data.dataloader_workers`（本机 32 核）。训练时可以运行 `nvidia-smi dmon -s u` 看 GPU 利用率：长期低于约 80% 就说明在等数据。
+每步慢的主要原因：每步要把 512 张 224×224 图像（256 个样本 × 2 个相机）过两个 ResNet18 的前向和反向，还要在 GPU 上做颜色抖动、高斯模糊和裁剪。作为对比，状态 BC 每步约 180 ms（[1_BC_TRAINING_GUIDE.md](1_BC_TRAINING_GUIDE.md)）。这是估计，没有逐项测过。
+
+论文没有写训练用了多久。作者的 co-train 脚本申请的时间上限是 36 小时（Cannon 集群，GPU 型号没写）或 48 小时（Supercloud，V100），见 `slurm/bc/cannon/real_ol_demo_scaling/7_ol_cotrain.sh` 和 `slurm/bc/supercloud/real_ol_cotrain_v2/`。
+
+#### BF16 混合精度
+
+`training.mixed_precision=true` 会让 [bc.py](../src/train/bc.py) 在训练、评估和采样的前向计算外面包一层 `torch.autocast(dtype=torch.bfloat16)`：
+
+- 卷积和矩阵乘法用 BF16 计算，乘积在 FP32 里累加。loss、LayerNorm、softmax 等对精度敏感的运算由 autocast 自动保持 FP32。
+- 反向传播、梯度裁剪、优化器状态和权重都是 FP32，checkpoint 和部署时的推理也不受影响。
+- BF16 的数值范围和 FP32 一样，不需要 GradScaler。
+- 如果 GPU 不支持 BF16，会直接报错退出。V100 等 Volta 架构的显卡不支持；RTX 30/40 系列和 A100 支持。
+- 默认关闭。这个配置项是作者留在 `training.yaml` 里的，但原来的代码从没读过它。
+
+验证（2026-11-30，一个 32 样本的真实 batch，权重、增强和噪声都相同，关掉 dropout）：
+
+| 对比 | loss | 梯度方向（余弦相似度） | 梯度大小 |
+|---|---|---|---|
+| FP32 和 FP32 重跑 | 完全相同 | 1.0000 | 相同 |
+| FP32 和 BF16 | 相差 0.007% | 1.0000 | 4.213 对 4.212 |
+
+开着 dropout 时梯度余弦相似度只有约 0.79，那是因为两次运行抽到的 dropout 屏蔽不同，和 BF16 无关。
+
+BF16 会改变数值，也偏离了论文设置，最终要看真机成功率。可以拿 FP32 run 在 WandB 上的早期曲线对照：同一 epoch 下 `epoch_loss`、`test_epoch_loss` 和 `action_sample/val_action_mse_error_pos`、`_rot` 应该在同一水平。
+
+BF16 的提速（1.39 倍）低于 BF16 算力翻倍带来的上限，因为图像增强、数据搬运到 GPU、优化器更新等部分不会变快。BF16 下每步约 274 ms，仍远慢于数据加载的约 45 ms，所以瓶颈仍在 GPU。只要 GPU 每步慢于约 45 ms，数据加载就不是瓶颈。如果以后 GPU 快到接近这个数，可以试着增加 `data.dataloader_workers`（本机 32 核）。训练时运行 `nvidia-smi dmon -s u` 看 GPU 利用率：长期低于约 80% 就说明在等数据。
 
 ### 7.7 checkpoint
 
