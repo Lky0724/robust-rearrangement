@@ -113,6 +113,7 @@ def get_rl_env(
     obs_keys=None,
     stiffness=1000.0,  # Arm joint PD stiffness of the diff-IK position drive
     damping=200.0,  # Arm joint PD damping
+    camera="furniturebench",  # "fr3": cameras of the Isaac Lab FR3 re-render (src/gym/fr3_camera.py)
     **kwargs,
 ):
 
@@ -138,6 +139,13 @@ def get_rl_env(
             from src.gym.insert_screw_env import FurnitureRLSimEnvInsertScrew
 
             env_class, furniture = FurnitureRLSimEnvInsertScrew, "one_leg"
+
+        if camera == "fr3":
+            from src.gym.fr3_camera import with_fr3_cameras
+
+            env_class = with_fr3_cameras(env_class)
+        elif camera != "furniturebench":
+            raise ValueError(f"Unknown camera setup: {camera}")
 
         if not april_tags:
             from furniture_bench.envs import furniture_sim_env

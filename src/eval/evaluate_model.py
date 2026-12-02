@@ -198,6 +198,12 @@ if __name__ == "__main__":
         required=True,
     )
     parser.add_argument("--n-parts-assemble", type=int, default=None)
+    parser.add_argument(
+        "--camera",
+        choices=["furniturebench", "fr3"],
+        default="furniturebench",
+        help="fr3: place the sim cameras like the Isaac Lab FR3 re-render that pi_real is trained on",
+    )
 
     parser.add_argument("--save-rollouts", action="store_true")
     parser.add_argument("--save-failures", action="store_true")
@@ -251,7 +257,18 @@ if __name__ == "__main__":
     parser.add_argument(
         "--observation-space", choices=["image", "state"], default="state"
     )
-    parser.add_argument("--action-horizon", type=int, default=None)
+    parser.add_argument(
+        "--action-horizon",
+        type=int,
+        default=None,
+        help="Actions executed from each predicted chunk before predicting again (default: the checkpoint's)",
+    )
+    parser.add_argument(
+        "--inference-steps",
+        type=int,
+        default=4,
+        help="Diffusion denoising steps per chunk (DDIM); 4 was hard-coded before, minimal.py uses 8",
+    )
     parser.add_argument("--wt-type", type=str, default="best_success_rate")
 
     parser.add_argument("--stop-after-n-success", type=int, default=0)
@@ -397,7 +414,16 @@ if __name__ == "__main__":
 
                 # Set the inference steps of the actor
                 if isinstance(actor, DiffusionPolicy):
-                    actor.inference_steps = 4
+                    actor.inference_steps = args.inference_steps
+
+                # Number of actions executed from each predicted chunk (the config's value if not given)
+                if args.action_horizon is not None:
+                    assert 1 <= args.action_horizon <= actor.pred_horizon
+                    actor.action_horizon = args.action_horizon
+                print(
+                    f"Denoising steps: {getattr(actor, 'inference_steps', None)}, "
+                    f"actions executed per chunk: {actor.action_horizon}"
+                )
 
                 if args.wt_path:
                     state_dict = run.checkpoint
@@ -460,6 +486,7 @@ if __name__ == "__main__":
                         april_tags=args.april_tags,
                         verbose=args.verbose,
                         headless=not args.visualize,
+                        camera=args.camera,
                     )
 
                 # Perform the rollouts
