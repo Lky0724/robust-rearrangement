@@ -9,7 +9,7 @@ output, coverage/distill rollouts). Processed zarrs don't store joint angles, so
 
 Joint limit sets (rad):
   panda            franka_panda.urdf used by the simulator
-  fr3              FR3 datasheet position limits (also in docs/FR3_ORIGINAL_CODE_TELEOP_TEST.md)
+  fr3              FR3 datasheet position limits (also in docs/4_FR3_ORIGINAL_CODE_TELEOP_TEST.md)
   fr3_description  vendored franka_description/robots/fr3/joint_limits.yaml (more conservative)
 """
 

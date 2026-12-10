@@ -628,7 +628,7 @@ The code up to here was committed as **`36e79a1`**.
 
 - `residual_ppo.py` and `bc.py` upload only the best-SR checkpoint to wandb. Every other checkpoint is still written locally. The training scripts this project doesn't use (`ppo`, `vas`, `dagger`, `residual_ppo_w_bc`, `bc_ddp`) are unchanged, so they still upload everything they save.
 - `wandb.continue_run_id` prefers local files, since the others are no longer on wandb. `residual_ppo.py` loads the newest checkpoint in `models/<run>/`, and `bc.py` the newest `actor_chkpt_last.pt` under `outputs/*/*/models/<run>/`. Without them, both fall back to wandb ([BC guide](1_BC_TRAINING_GUIDE.md) §5, [training guide](2_RESIDUAL_PPO_TRAINING_GUIDE.md) §5.1).
-- Side effect: image BC has no best-SR file, so it uploads no checkpoint, and `src/real/minimal.py` reads weights only from wandb, so π_real needs a manual upload before deployment ([implementation guide](IMPLEMENTATION_GUIDE.md) §6, gotcha 9).
+- Side effect: image BC has no best-SR file, so it uploads no checkpoint, and `src/real/minimal.py` reads weights only from wandb, so π_real needs a manual upload before deployment ([implementation guide](0_IMPLEMENTATION_GUIDE.md) §6, gotcha 9).
 - Found while checking this: all three BC runs logged repeated checkpoint upload errors (HTTP 400, `PROTOCOL_ERROR`), including for the best-SR file, which is probably why they have no `.pt` on wandb. The cause isn't known. So all 5.87 GB on wandb is from residual runs, and a BC checkpoint may not be on wandb even after this change.
 
 **Check first** (a few minutes each, no training):

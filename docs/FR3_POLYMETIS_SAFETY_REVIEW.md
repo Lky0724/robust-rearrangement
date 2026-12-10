@@ -1,6 +1,6 @@
 # FR3 + Polymetis Teleop: Safety Review and Change List
 
-Review of what can make the robot behave unexpectedly when running [src/real/teleop_sm_fr3.py](../src/real/teleop_sm_fr3.py) on the FR3 through Polymetis, as set up in [FR3_ORIGINAL_CODE_TELEOP_TEST.md](FR3_ORIGINAL_CODE_TELEOP_TEST.md). It covers six risks, and a planned change for each.
+Review of what can make the robot behave unexpectedly when running [src/real/teleop_sm_fr3.py](../src/real/teleop_sm_fr3.py) on the FR3 through Polymetis, as set up in [4_FR3_ORIGINAL_CODE_TELEOP_TEST.md](4_FR3_ORIGINAL_CODE_TELEOP_TEST.md). It covers six risks, and a planned change for each.
 
 **Status:** review only. None of the changes below are implemented yet.
 
@@ -122,7 +122,7 @@ If the IK should stay identical to the authors' for now, leave out 4a and 4b, bu
 | `src/real/teleop_sm_fr3.py` | 1b, 2a, 2b, 3a, 4a–4d, 6a, 6b |
 | `fairo/…/franka_panda_client.cpp` (+ rebuild) | 1a |
 | `fairo/…/conf/robot_client/franka_hardware.yaml` | 5a |
-| `docs/FR3_ORIGINAL_CODE_TELEOP_TEST.md` | 1c, 2c, 3b, 5b, 6c, 6d; new options in the §8.2 table; a safety section at the start of §9 |
+| `docs/4_FR3_ORIGINAL_CODE_TELEOP_TEST.md` | 1c, 2c, 3b, 5b, 6c, 6d; new options in the §8.2 table; a safety section at the start of §9 |
 | `src/real/teleop_sm.py`, `rdt` | No changes |
 
 ### Testing after the changes

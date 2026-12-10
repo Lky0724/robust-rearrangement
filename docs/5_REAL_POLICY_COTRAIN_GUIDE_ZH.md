@@ -402,19 +402,23 @@ python -m src.real.minimal_fr3 --save_dir data/eval/real/one_leg/4999
 1. **空跑**（不加 `-ex`）：仍会先回到初始位姿，之后机械臂和夹爪都不再接收指令，夹爪切换只打印出来。在 meshcat 里看目标位姿是否合理。结束时会打印每步周期和推理时间。
 2. **真跑**：加 `-ex`。手里拿着急停（enabling device）。
 3. 按键：`t` 成功、`n` 失败（都会结束这次试验并保存记录），`p` 暂停/继续，Ctrl-C 中止（记为 `aborted`）。每次试验保存 `<save_dir>/<时间>_<结果>.pkl`，包含每步的机器人状态、动作、推理时间和夹爪切换，不含图像。
+   - 真跑时如果 Polymetis 停掉了阻抗控制器（例如触发了关节速度上限），试验会立即结束，记为 `robot_error`，不再继续发指令。之后重新运行终端 5 即可，它会重新启动阻抗控制器。
 4. 下一次试验：摆好零件，重新运行终端 5 的命令，其他终端不用动。它会重新回到初始位姿（关节角带 ±5° 随机），并清空策略的观测队列和 warm start。
 
 常用选项：
 
 | 选项 | 默认 | 作用 |
 |---|---|---|
-| `--precise_wait` | 关 | 像遥操作一样严格按 10 Hz 运行。不加时保持 `minimal.py` 的节奏：动作块内每步之间 `sleep(0.025)`，实际约 12–16 Hz |
+| `--no_precise_wait` | 关 | 默认像遥操作一样严格按 10 Hz 运行。加上这个选项会换回 `minimal.py` 的节奏（动作块内每步之间 `sleep(0.025)`），在这台笔记本上实测约 22–23 Hz，**不要用来真跑**，原因见下文 |
 | `--max_target_jump` | 0.08 | 真跑时，目标位置离当前夹爪尖端超过这个距离（m）就自动暂停，按 `p` 继续；0 关闭 |
+| `--max_target_rot` | 30 | 真跑时，目标姿态和当前姿态相差超过这个角度（°）就自动暂停；0 关闭。遥操作时每步最多转约 18° |
 | `--max_steps` | 0（不限） | 超过这么多步自动记为失败 |
 | `--server_ip` | localhost | Polymetis 服务器地址 |
 | `policy_server --inference-steps / --action-horizon` | 8 / 8 | 和 `minimal.py` 相同；仿真实验没找到更好的设置（[5b](5b_PI_REAL_SIM_EVAL_ANALYSIS_ZH.md) §6.1） |
 
 建议先测 epoch 4999，它在仿真里最好（16%）。`best_test_loss` 在仿真里只有 6%。
+
+**为什么必须严格 10 Hz（2026-12-02 的真跑）**：最初的版本沿用 `minimal.py` 的节奏，那里的 `precise_wait` 被注释掉了，只在动作块内每步之间 `sleep(0.025)`。在这台笔记本上每步实际约 44 ms（sleep 25 ms + 向策略要动作约 6 ms + 读相机、查机器人状态、发目标约 12 ms；推理步约 50 ms），也就是约 **22–23 Hz**。策略的动作序列是按 10 Hz 学的，于是所有动作都快了约 2.3 倍。五次真跑里有四次在夹爪松开后、手腕转回去时越转越快，目标转角比当前领先 70° 以上。15:10 那次有服务器日志：第 7 关节转速超过了 Polymetis 配置的 2.51 rad/s 上限，服务器停掉了控制器。现在默认严格 10 Hz，推理步约 50 ms，仍在 100 ms 的周期以内。`--max_target_rot 30` 在这四次里都会在失控前暂停；正常夹取时目标转角差最多约 26°，不会被误拦。
 
 ### 8.2 评估
 
@@ -428,5 +432,5 @@ python -m src.real.minimal_fr3 --save_dir data/eval/real/one_leg/4999
 
 - **桌面颜色和光照随机范围偏大**：D'_synth 的随机范围比真实场景大，只有约 5% 的帧颜色接近真实桌面。实测 real 画面也明显更暗（像素平均值的中位数：前视 51 对 113，腕部 90 对 163，见第 6 节）。如果 Real+Sim 不比 Real-only 好，优先考虑缩小随机范围，或改成每条 episode 随机一次，然后重新渲染。输出放到新的 `one_leg_render_*` 文件夹，不要覆盖现有数据。
 - **real 和 synth 的条数比例**：45 比 488，和论文的约 40 比 400 接近。训练配置里有 `data.minority_class_power` 可以给真实数据过采样，默认关闭，目前没有试过。
-- **相机增强写死在代码里**：图像增强参数写在 `src/common/vision.py`，和论文 Table XI–XII 略有不同，不能通过命令行覆盖（[IMPLEMENTATION_GUIDE.md](IMPLEMENTATION_GUIDE.md) Stage 5）。
+- **相机增强写死在代码里**：图像增强参数写在 `src/common/vision.py`，和论文 Table XI–XII 略有不同，不能通过命令行覆盖（[0_IMPLEMENTATION_GUIDE.md](0_IMPLEMENTATION_GUIDE.md) Stage 5）。
 - **小 zarr 加载失败**：episode 少于 4 条的 real zarr 会加载失败（[DATA_GUIDE.md](DATA_GUIDE.md) §11 第 9 条）。按上面的分批方式不会遇到。

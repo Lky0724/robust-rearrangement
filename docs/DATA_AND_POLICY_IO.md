@@ -1,6 +1,6 @@
 # ResiP Data and Policy I/O Reference
 
-What each stage of the ResiP pipeline reads and writes, and what each policy takes in and puts out: modalities, shapes and coordinate frames. Dimensions are for `one_leg` and were read from the code (not the paper). For the commands and the file paths of each stage, see `IMPLEMENTATION_GUIDE.md`.
+What each stage of the ResiP pipeline reads and writes, and what each policy takes in and puts out: modalities, shapes and coordinate frames. Dimensions are for `one_leg` and were read from the code (not the paper). For the commands and the file paths of each stage, see `0_IMPLEMENTATION_GUIDE.md`.
 
 Every policy outputs the same thing: a 10-D target end-effector pose plus a gripper command. Only what each policy observes changes.
 

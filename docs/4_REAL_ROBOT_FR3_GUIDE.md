@@ -1,10 +1,10 @@
 # Real-Robot Guide: Franka Research 3
 
-How to run stage 4 (teleop collection of D_real) and stage 5b (π_real rollout) of the ResiP pipeline on a **Franka Research 3 (FR3)**. The authors used a Franka **Panda** with Polymetis and their `rdt` tools; Polymetis doesn't support the FR3 out of the box, so this guide replaces the robot layer. To first try the original stack on the FR3 unchanged, see [FR3_ORIGINAL_CODE_TELEOP_TEST.md](FR3_ORIGINAL_CODE_TELEOP_TEST.md). The policy, data format and processing stay the same.
+How to run stage 4 (teleop collection of D_real) and stage 5b (π_real rollout) of the ResiP pipeline on a **Franka Research 3 (FR3)**. The authors used a Franka **Panda** with Polymetis and their `rdt` tools; Polymetis doesn't support the FR3 out of the box, so this guide replaces the robot layer. To first try the original stack on the FR3 unchanged, see [4_FR3_ORIGINAL_CODE_TELEOP_TEST.md](4_FR3_ORIGINAL_CODE_TELEOP_TEST.md). The policy, data format and processing stay the same.
 
 **§1 is the big picture:** a diagram of how the original code drives the robot, the same diagram for the FR3 plan, and a comparison of what to change. §2–7 give the details. **§8 is the step-by-step procedure**, from code changes to a real rollout.
 
-Related docs: [IMPLEMENTATION_GUIDE.md](IMPLEMENTATION_GUIDE.md) (stages 4–5), [DATA_AND_POLICY_IO.md](DATA_AND_POLICY_IO.md) (pickle/zarr fields), [DATA_GUIDE.md](DATA_GUIDE.md) (visualizing demos).
+Related docs: [0_IMPLEMENTATION_GUIDE.md](0_IMPLEMENTATION_GUIDE.md) (stages 4–5), [DATA_AND_POLICY_IO.md](DATA_AND_POLICY_IO.md) (pickle/zarr fields), [DATA_GUIDE.md](DATA_GUIDE.md) (visualizing demos).
 
 ---
 
@@ -331,7 +331,7 @@ Checks:
 
 ## 7. π_real rollout
 
-After co-training (IMPLEMENTATION_GUIDE.md §5a; keep WandB online, because `minimal.py` loads weights from WandB):
+After co-training (0_IMPLEMENTATION_GUIDE.md §5a; keep WandB online, because `minimal.py` loads weights from WandB):
 
 ```bash
 python -m src.real.minimal -p 6000 --save_dir <eval-log-dir> --run-id <proj>/<id>        # dry run: meshcat only
@@ -340,7 +340,7 @@ python -m src.real.minimal -p 6000 --save_dir <eval-log-dir> --run-id <proj>/<id
 
 - The policy outputs an **absolute** tip pose `[xyz, rot6d, grip]` (`control_mode: pos`). `step()` converts it to the flange frame and calls `update_desired_ee_pose`.
 - The gripper is a **toggle**: it fires when the sign flips, |grip| > 0.019 and at least 20 steps have passed since the last toggle, and then the loop **sleeps 1.5 s**.
-- ⚠️ **Rollout timing is not a strict 10 Hz.** The `precise_wait` calls in `minimal.py` are commented out. The rate comes from inference time plus `time.sleep(0.025)` between actions within a chunk, while teleop ran at a strict 10 Hz. Consider re-enabling `precise_wait` so rollouts match the demo timing.
+- ⚠️ **Rollout timing is not a strict 10 Hz.** The `precise_wait` calls in `minimal.py` are commented out. The rate comes from inference time plus `time.sleep(0.025)` between actions within a chunk, while teleop ran at a strict 10 Hz. Measured on the FR3 laptop (2026-12-02): about 22–23 Hz, so every motion played about 2.3× too fast and joint 7 tripped Polymetis' 2.51 rad/s velocity limit. The FR3 rollout script `src/real/minimal_fr3.py` runs at a strict 10 Hz by default (see 5_REAL_POLICY_COTRAIN_GUIDE_ZH.md §8).
 - `-w <substring>` picks the checkpoint (default `best`, i.e. `best_test_loss`).
 - **Evaluation protocol (paper Table II):** 10 trials from a fixed grid of initial part poses, recording success per stage (corner / grasp / insert / screw). Reference: Real+Sim with 40 demos completed 5–6/10; Real-only completed 2–3/10.
 
@@ -676,7 +676,7 @@ Start the server on the RT PC (`python -m src.real.fr3.server`), then run short 
 ### Step 10. Build D_synth with your cameras and co-train
 
 1. Align the sim cameras to yours (§5.1). Render one frame at a known robot pose and compare it with the real frame, adjusting the front pose and wrist offset until the table, fixture and gripper line up.
-2. Re-render the sim rollouts and demos, process them into zarrs, and co-train π_real: IMPLEMENTATION_GUIDE.md stages 3b–3c and 5a. Keep WandB online.
+2. Re-render the sim rollouts and demos, process them into zarrs, and co-train π_real: 0_IMPLEMENTATION_GUIDE.md stages 3b–3c and 5a. Keep WandB online.
 
 ### Step 11. Roll out π_real
 

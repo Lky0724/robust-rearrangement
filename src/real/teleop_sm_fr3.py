@@ -1,7 +1,7 @@
 """
 FR3 version of teleop_sm.py (the original is left unchanged).
 
-Changes from teleop_sm.py, see docs/FR3_ORIGINAL_CODE_TELEOP_TEST.md §8:
+Changes from teleop_sm.py, see docs/4_FR3_ORIGINAL_CODE_TELEOP_TEST.md §8:
 - No furniture_bench import (it was unused).
 - Polymetis server address is an option (--server_ip, default localhost), not the authors' IP.
 - DiffIKWrapper is built with the arguments the rdt lars-dev constructor requires.

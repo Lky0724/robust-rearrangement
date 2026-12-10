@@ -23,11 +23,16 @@ recorded D_real:
 - The cameras are opened one by one by serial (enable_single_realsense), so wrist and front can't
   swap, with the fixed exposure/gain/white balance of src/real/camera_settings.py (minimal.py:
   auto exposure). Only the color frame is read; depth alignment is skipped.
-- --precise_wait (off by default): run at a strict --frequency like teleop. Off keeps minimal.py's
-  timing (sleep 0.025 s between the actions of a chunk, no wait otherwise).
+- Strict --frequency loop (10 Hz) like teleop, which recorded D_real at 10 Hz. minimal.py had its
+  precise_wait calls commented out and only slept 0.025 s between the actions of a chunk; on this
+  machine that ran at about 22-23 Hz (2026-12-02), playing the 10 Hz motions 2.3x too fast, and the
+  wrist (joint 7) tripped Polymetis' 2.51 rad/s velocity limit. --no_precise_wait restores it.
 - Dry run (no -ex): neither the arm nor the gripper gets commands after homing; gripper toggles are
   only printed. (minimal.py still moved the gripper in a dry run.)
-- --max_target_jump: when executing, pauses if a target is this far from the current tip position.
+- --max_target_jump / --max_target_rot: when executing, pauses if a target is this far from the
+  current tip pose in position or in orientation.
+- When executing, the trial ends (outcome "robot_error") as soon as Polymetis no longer runs the
+  joint impedance controller, e.g. after a safety-limit stop, instead of sending more targets.
 - One trial per run: t = success, n = fail (both end the run and save a log), p = pause/resume,
   Ctrl-C = abort (log saved as "aborted"). The policy's queues and warm start are reset at start.
 - Rotation 6D -> matrix in numpy (same convention as pytorch3d, which this env lacks).
@@ -66,10 +71,14 @@ parser.add_argument("--save_dir", required=True, help="Each trial saves <save_di
 parser.add_argument("--server_ip", type=str, default="localhost")  # Polymetis server
 parser.add_argument("--policy_port", type=int, default=5555)  # src.real.policy_server
 parser.add_argument("-ex", "--execute", action="store_true", help="Send commands to the arm and gripper")
-parser.add_argument("--precise_wait", action="store_true", help="Strict --frequency loop, as in teleop")
+parser.add_argument("--no_precise_wait", action="store_true",
+                    help="minimal.py's timing (sleep 0.025 s within a chunk, ~23 Hz here) instead of a strict --frequency loop")
 parser.add_argument("--max_steps", type=int, default=0, help="End the trial (as fail) after this many steps; 0 = off")
 parser.add_argument("--max_target_jump", type=float, default=0.08,
                     help="Pause if a target tip position is this far (m) from the current one; 0 = off")
+# Teleop commands at most ~18 deg per step (0.32 rad at full twist), re-anchored to the measured pose
+parser.add_argument("--max_target_rot", type=float, default=30.0,
+                    help="Pause if a target orientation is this far (deg) from the current one; 0 = off")
 args = parser.parse_args()
 
 poly_util = PolymetisHelper()
@@ -211,9 +220,11 @@ def main():
     gripper_open, last_grasp, last_toggle_step = True, -1.0, 0
     running, prev_pause_key = True, False
     act_step, iter_idx, n_late = 0, 0, 0
+    precise = not args.no_precise_wait
     outcome = "aborted"
     mode = "EXECUTING" if args.execute else "DRY RUN (arm and gripper get no commands)"
-    print(f"\n{mode}. Keys: t success, n fail, p pause/resume. Ctrl-C aborts.\n")
+    timing = f"strict {args.frequency} Hz" if precise else "minimal.py timing (no precise wait, ~23 Hz)"
+    print(f"\n{mode}, {timing}. Keys: t success, n fail, p pause/resume. Ctrl-C aborts.\n")
     time.sleep(1.0)
 
     obs, tip_mat = get_obs()
@@ -248,13 +259,25 @@ def main():
             action = reply["action"]
             target_tip = action2pose_mat(action)
 
+            # Safety checks, only when executing: in a dry run the arm stays put while the targets move on
             jump = np.linalg.norm(target_tip[:3, 3] - tip_mat[:3, 3])
-            # Only when executing: in a dry run the arm stays put while the targets move on
-            if args.execute and args.max_target_jump and jump > args.max_target_jump:
-                print(f"Step {iter_idx}: target {100 * jump:.1f} cm from the current tip, pausing (p to resume)")
+            rot = np.degrees(st.Rotation.from_matrix(target_tip[:3, :3] @ tip_mat[:3, :3].T).magnitude())
+            too_far = []
+            if args.max_target_jump and jump > args.max_target_jump:
+                too_far.append(f"{100 * jump:.1f} cm")
+            if args.max_target_rot and rot > args.max_target_rot:
+                too_far.append(f"{rot:.0f} deg")
+            if args.execute and too_far:
+                print(f"Step {iter_idx}: target {' and '.join(too_far)} from the current tip pose, "
+                      "pausing (p to resume)")
                 running = False
-                log["pauses"].append((iter_idx, False))
+                log["pauses"].append((iter_idx, False, " and ".join(too_far)))
                 continue
+            if args.execute and not robot.is_running_policy():
+                print(f"Step {iter_idx}: Polymetis is no longer running the impedance controller "
+                      "(see the robot server's log, e.g. a safety-limit stop). Ending the trial.")
+                outcome = "robot_error"
+                break
 
             # Gripper: toggle on a sign flip, as in minimal.py
             grasp = float(action[-1])
@@ -291,7 +314,7 @@ def main():
                 t_start = t_cycle_end - (iter_idx + 1) * dt
 
             act_step += 1
-            if args.precise_wait:
+            if precise:
                 if time.monotonic() > t_cycle_end:  # late (usually an inference step): re-anchor, no burst
                     n_late += 1
                     t_start = time.monotonic() - (iter_idx + 1) * dt
@@ -304,7 +327,7 @@ def main():
 
             iter_idx += 1
             obs, tip_mat = get_obs()
-            if args.precise_wait:
+            if precise:
                 precise_wait(t_cycle_end)
     except KeyboardInterrupt:
         print("Ctrl-C")
@@ -318,7 +341,7 @@ def main():
                 f"{n} steps, {outcome}. Step period median {1000 * np.median(steps_dt):.0f} ms "
                 f"(p90 {1000 * np.percentile(steps_dt, 90):.0f}), chunk inference median "
                 f"{np.median(chunk_ms):.0f} ms, gripper toggles {len(log['toggles'])}"
-                + (f", late steps {n_late}" if args.precise_wait else "")
+                + (f", late steps {n_late}" if precise else "")
             )
         path = save_dir / f"{datetime.now().strftime('%Y-%m-%dT%H:%M:%S')}_{outcome}.pkl"
         with open(path, "wb") as f:

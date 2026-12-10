@@ -1,6 +1,6 @@
 # ResiP Data Guide
 
-How the data for *From Imitation to Refinement – Residual RL for Precise Assembly* (Ankile et al.) is stored, where it lives, and how each stage of the pipeline reads it. Companion to [IMPLEMENTATION_GUIDE.md](IMPLEMENTATION_GUIDE.md).
+How the data for *From Imitation to Refinement – Residual RL for Precise Assembly* (Ankile et al.) is stored, where it lives, and how each stage of the pipeline reads it. Companion to [0_IMPLEMENTATION_GUIDE.md](0_IMPLEMENTATION_GUIDE.md).
 
 ---
 
@@ -1008,7 +1008,7 @@ python scripts/visualize_data.py info  data/raw/diffik/sim/one_leg/teleop/low/su
 python scripts/visualize_data.py video data/raw/diffik/sim/one_leg/teleop/low/success --episodes 0 1 2 --max-files 5
 # 2. Remove bad demos (e.g. those without the success marker above), then process into a zarr (§5)
 python -m src.data_processing.process_pickles -c diffik -d sim -f one_leg -s teleop -r low -o success
-# 3. Train (IMPLEMENTATION_GUIDE.md, Stage 1)
+# 3. Train (0_IMPLEMENTATION_GUIDE.md, Stage 1)
 ```
 
 - **Processing used to shrink rotation actions** (§11, item 4). Fixed on 2026-11-30: demos processed since then keep the operator's rotations in `action/pos`, apart from a 0.35 rad per-step cap. Re-process zarrs made before then with `--overwrite`.
@@ -1250,7 +1250,7 @@ Run these with `RESIP_ROBOT_URDF` (and `RESIP_ROBOT_FLIP_VISUALS`) set and `LD_L
 ## 11. Known pitfalls
 
 1. **Rendered data is filed under a domain the loader never searches.** On S3 it lives in `processed/diffik/sim2real/…`, but training globs only `processed/<controller>/<environment>/…` with `environment ∈ {sim, real}`. Copy the zarrs into `sim/<task>/…`, or list them with `data.data_paths_override`.
-2. **Task names in IMPLEMENTATION_GUIDE.md don't match S3.** Stage 5 of IMPLEMENTATION_GUIDE.md files your own real demos under `real/one_leg` and uses `one_leg_render_rppo`; on S3 the authors' real data is `one_leg_full` / `one_leg_full_new` and the renders are `one_leg_render_rppo_{1,black,brighter}`. Also use `task=`, not the outdated `furniture=` key.
+2. **Task names in 0_IMPLEMENTATION_GUIDE.md don't match S3.** Stage 5 of 0_IMPLEMENTATION_GUIDE.md files your own real demos under `real/one_leg` and uses `one_leg_render_rppo`; on S3 the authors' real data is `one_leg_full` / `one_leg_full_new` and the renders are `one_leg_render_rppo_{1,black,brighter}`. Also use `task=`, not the outdated `furniture=` key.
 3. **The zarr `reward` field is a marker, not a clean reward.** In teleop data it marks the step where the simulator detected assembly, as **1** in demos recorded before about 2024-05-20 (`one_leg/teleop/med`) and as **NaN** in later ones (`low`, `high`), because the collector's env returns `None` for that step (§10.5). Episodes without the marker were labelled successful by the operator but never passed the simulator's check. `skill` and `augment_states` are all zeros in the released `one_leg` data. BC training doesn't use `reward`; `StateDataset` builds its own (1 at each episode end) when it needs one, and RL rewards come from the simulator.
 4. **Processing used to scale down every episode's rotation actions (fixed 2026-11-30).** Until then `clip_quat_xyzw_magnitude` ([utils.py:103](../src/data_processing/utils.py#L103)) computed one norm over the *whole* (T, 4) array it was given, and `process_pickles.py` passes a whole episode. So whenever an episode's rotations added up to more than 0.35 rad, every rotation step in it was shrunk by the same factor. In all three released `one_leg` teleop zarrs, every episode's combined rotation is exactly 0.35 rad and no single step exceeds 2.1°. The recorded *states* are unaffected; only `action/pos` and `action/delta` orientations are. The code behaved this way from April 2024 (commit `b534d7a`) until the fix, so the released checkpoints were most likely trained on data like this; that isn't verified. It now clips each step on its own to 0.35 rad. Zarrs processed earlier, including the released ones, keep the old scaling: re-process them from pickles with `--overwrite` where pickles exist, and don't mix old and new zarrs in one dataset. The position clip (each axis to ±2.5 cm) is applied per element and was always fine.
 5. **State-only rollouts have 2×2 placeholder images.** This covers everything in `coverage/` and `distill/`, and any rollout saved with `--observation-space state`. Some processed rollout zarrs do have real IsaacGym images (e.g. `rppo_low_*`, `bc_low_*`). Check with `scripts/visualize_data.py info` before training an image policy.

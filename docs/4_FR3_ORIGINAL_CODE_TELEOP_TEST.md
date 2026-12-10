@@ -7,7 +7,7 @@ The test runs in two stages:
 1. **Teleop without cameras** (Phases 1–10). A small switch in `teleop_sm.py` (`--no_cameras`, Phase 8) skips the RealSense cameras and saves black placeholder images in their place. You test the robot, the SpaceMouse and the data format before you have cameras.
 2. **Add the cameras** (Phase 11), once you have two RealSense D435s. Everything from stage 1 stays; you mount the cameras, enter their serials, and drop `--no_cameras`.
 
-Each phase ends in a **✅ go / no-go check**. Don't start a phase until the previous check passes. If a check fails and the troubleshooting table (§13) doesn't fix it, stop and switch to the replacement robot layer in [REAL_ROBOT_FR3_GUIDE.md](REAL_ROBOT_FR3_GUIDE.md). Most of the work here (`rdt`, cameras, SpaceMouse, checks on the collected data) carries over to that plan.
+Each phase ends in a **✅ go / no-go check**. Don't start a phase until the previous check passes. If a check fails and the troubleshooting table (§13) doesn't fix it, stop and switch to the replacement robot layer in [4_REAL_ROBOT_FR3_GUIDE.md](4_REAL_ROBOT_FR3_GUIDE.md). Most of the work here (`rdt`, cameras, SpaceMouse, checks on the collected data) carries over to that plan.
 
 **How to read the commands**
 
@@ -955,7 +955,7 @@ Pass: two lines, each with a serial number and `USB 3.x`. `USB 2.x` means the wr
 
 ### 11.3 Mount
 
-Mount both cameras rigidly in their final positions now: one on the wrist, one at the front. See REAL_ROBOT_FR3_GUIDE.md §5. Route the wrist camera's cable so it can't catch on the arm when the arm moves to the home pose or rotates the gripper.
+Mount both cameras rigidly in their final positions now: one on the wrist, one at the front. See 4_REAL_ROBOT_FR3_GUIDE.md §5. Route the wrist camera's cable so it can't catch on the arm when the arm moves to the home pose or rotates the gripper.
 
 To aim the cameras, watch them live. This shows every connected camera side by side, left to right in the order of the serials in the window title. Press `q` in the window to quit:
 ```bash
@@ -1059,7 +1059,7 @@ Repeat checks a, b, g and h from §9.2. Move around for at least 30 s before pre
    - The colors look natural. Blue skin or a blue-tinted orange means red and blue are swapped.
    - The motion is smooth, with no frozen or skipped stretches.
 
-**✅ Go/no-go 11:** the pickle has real images, processes into a zarr, and the video looks right. **At this point the original code works on your FR3 for teleop, with cameras.** Next: build the scene (REAL_ROBOT_FR3_GUIDE.md §5.2) and collect real demos (§6 there).
+**✅ Go/no-go 11:** the pickle has real images, processes into a zarr, and the video looks right. **At this point the original code works on your FR3 for teleop, with cameras.** Next: build the scene (4_REAL_ROBOT_FR3_GUIDE.md §5.2) and collect real demos (§6 there).
 
 ### 11.7 Fix the camera exposure
 
@@ -1164,7 +1164,7 @@ P=$DATA_DIR_RAW/raw/diffik/real/one_leg/teleop/med/success/<timestamp>.pkl
 python scripts/visualize_data.py info  $P             # length, NaNs, gap between commanded and actual position
 python scripts/visualize_data.py video $P --fps 10    # wrist | front side by side, in real time
 ```
-- **Output:** `viz/<timestamp>/<timestamp>_ep000.mp4`. Each frame shows the step number, the gripper command and the gripper width. Use the step numbers to find a missed insertion mark for a `--marks` CSV (REAL_ROBOT_FR3_GUIDE.md §6).
+- **Output:** `viz/<timestamp>/<timestamp>_ep000.mp4`. Each frame shows the step number, the gripper command and the gripper width. Use the step numbers to find a missed insertion mark for a `--marks` CSV (4_REAL_ROBOT_FR3_GUIDE.md §6).
 - **Several episodes:** set `P` to the `success/` folder and pick episodes by their position in sorted file-name order, e.g. `--episodes 0 3 5`. Each pickle loads fully into memory, so add `--max-files N` on large folders.
 - **More options:** `plot` draws the EE path against the commanded target and the gripper width. All options are in [DATA_GUIDE.md](DATA_GUIDE.md) §9.2.
 
@@ -1195,7 +1195,7 @@ If stops continue with all three set, run the same teleop with `--no_cameras` fo
 | `libfranka: Incompatible library version (server version: X, library version: Y)` | libfranka doesn't match the FR3 system version | Pick a matching version (§1.1), rebuild §3 and §4 |
 | `communication_constraints_violation`, lost packets | Timing too poor: no RT kernel, power saving, Ethernet EEE, `run_server` at normal priority, USB-Ethernet adapter, a switch in the path, or heavy load | §1.4–1.6 and the latency settings in §12.1–12.2; close other programs; if still frequent, Path A (§1.2) |
 | `pathspec '<version>' did not match` in `build_libfranka.sh` | Submodule has no tags yet | `git -C …/third_party/libfranka fetch --tags`, rerun (§4.2) |
-| Polymetis build errors in `franka_panda_client` | libfranka API change | Patch small renames. If it needs real porting → switch to REAL_ROBOT_FR3_GUIDE.md |
+| Polymetis build errors in `franka_panda_client` | libfranka API change | Patch small renames. If it needs real porting → switch to 4_REAL_ROBOT_FR3_GUIDE.md |
 | `'uint8_t' does not name a type` (or similar) in libfranka | Old libfranka, new compiler | Add `#include <cstdint>` to that header, rebuild |
 | Hydra: `Could not override 'gripper.executable_cfg.robot_ip'` (or another key) | Key name differs in your Polymetis checkout | Check the keys in `conf/robot_client/franka_hardware.yaml` and `conf/gripper/franka_hand.yaml` |
 | Ctrl+C in the robot server closes all your programs / logs you out / looks like the PC shut down | `kill -9 -<pgid>` misparsed as `kill -9 -1` (Ubuntu 24.04 procps bug) | §4.5. Don't run `launch_robot.py` without it: every way of exiting runs the same cleanup |
@@ -1228,7 +1228,7 @@ If stops continue with all three set, run the same teleop with `--no_cameras` fo
 - **π_real rollout** (`minimal.py`) uses the same stack. If teleop passes, rollout needs:
   - The same IP and constructor edits.
   - A GPU env with this Polymetis client, or the policy running on another machine.
-  - The fixes listed in REAL_ROBOT_FR3_GUIDE.md §7, including the rollout timing caveat.
-- **Tracking quality vs. sim.** The original `DiffIKWrapper` runs diff-IK **once per 10 Hz command**, while the sim recomputes it at every physics substep. Teleop working doesn't mean the arm tracks like sim. If that matters, check it with the sim-replay test in REAL_ROBOT_FR3_GUIDE.md §8 (Step 8e), which works the same through Polymetis.
+  - The fixes listed in 4_REAL_ROBOT_FR3_GUIDE.md §7, including the rollout timing caveat.
+- **Tracking quality vs. sim.** The original `DiffIKWrapper` runs diff-IK **once per 10 Hz command**, while the sim recomputes it at every physics substep. Teleop working doesn't mean the arm tracks like sim. If that matters, check it with the sim-replay test in 4_REAL_ROBOT_FR3_GUIDE.md §8 (Step 8e), which works the same through Polymetis.
 - **Long sessions without an RT kernel.** Path B is checked only for "does it run". Whether its stop rate is acceptable for collecting many demos is something you find out in Phases 9 and 11.
 - **Loop timing with cameras.** Without cameras, each 10 Hz cycle has more spare time. Phase 11 checks that the cameras keep up, but not how much they delay each cycle.

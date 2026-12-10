@@ -6,7 +6,7 @@
 - **Stage 4**：采集 D_real。
 - **Stage 5**：部署并评估 π_real。
 
-机器人控制本身（FR3 + Polymetis、teleop 脚本）见 [FR3_ORIGINAL_CODE_TELEOP_TEST.md](FR3_ORIGINAL_CODE_TELEOP_TEST.md) 和 [REAL_ROBOT_FR3_GUIDE.md](REAL_ROBOT_FR3_GUIDE.md)。各 stage 的命令见 [IMPLEMENTATION_GUIDE.md](IMPLEMENTATION_GUIDE.md)。
+机器人控制本身（FR3 + Polymetis、teleop 脚本）见 [4_FR3_ORIGINAL_CODE_TELEOP_TEST.md](4_FR3_ORIGINAL_CODE_TELEOP_TEST.md) 和 [4_REAL_ROBOT_FR3_GUIDE.md](4_REAL_ROBOT_FR3_GUIDE.md)。各 stage 的命令见 [0_IMPLEMENTATION_GUIDE.md](0_IMPLEMENTATION_GUIDE.md)。
 
 文中所有数值都来自代码：仿真场景在 [furniture_sim_env.py](../furniture-bench/furniture_bench/envs/furniture_sim_env.py)，渲染场景在 [isaac_lab_rerender.py](../src/sim2real/isaac_lab_rerender.py)，零件初始位姿在 [config.py](../furniture-bench/furniture_bench/config.py)。论文本身没有给出场景尺寸。
 
@@ -171,7 +171,7 @@
 
 ## 4. 用机器人做尺子（推荐）
 
-手工测量基座中心很难测准，直接让指尖去点目标位置要准得多。下面的脚本需要先装好 Franka Hand，并且 Polymetis 服务器已经启动（[FR3_ORIGINAL_CODE_TELEOP_TEST.md](FR3_ORIGINAL_CODE_TELEOP_TEST.md)）。
+手工测量基座中心很难测准，直接让指尖去点目标位置要准得多。下面的脚本需要先装好 Franka Hand，并且 Polymetis 服务器已经启动（[4_FR3_ORIGINAL_CODE_TELEOP_TEST.md](4_FR3_ORIGINAL_CODE_TELEOP_TEST.md)）。
 
 ### 4.1 标记点脚本（草稿，未在真机上验证）
 
@@ -505,7 +505,7 @@ def wrist_to_rerender(T_flange_cam):
    - **调整顺序**：先调俯仰和偏航，让画面里的整体位置对上；再调平移，让大小和透视对上；最后调滚转。
 6. **保存基准图**：把对齐用的 `real_front.png`、`real_wrist.png` 和关节角存好。§9 每天检查相机有没有移动时会用到。
 
-对齐完成后，就可以用你的相机参数跑 Stage 3 的批量渲染了（[IMPLEMENTATION_GUIDE.md](IMPLEMENTATION_GUIDE.md) 3b–3c）。
+对齐完成后，就可以用你的相机参数跑 Stage 3 的批量渲染了（[0_IMPLEMENTATION_GUIDE.md](0_IMPLEMENTATION_GUIDE.md) 3b–3c）。
 
 ---
 
