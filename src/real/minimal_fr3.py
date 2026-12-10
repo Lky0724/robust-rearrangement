@@ -104,6 +104,11 @@ GRIPPER_TOGGLE_PAUSE_S = 1.5  # minimal.py: the loop waits this long after each 
 ROBOT_HOME = torch.Tensor([-0.0931, 0.0382, 0.1488, -2.3811, -0.0090, 2.4947, 0.1204])
 KQ = torch.Tensor([150.0, 120.0, 160.0, 100.0, 110.0, 100.0, 40.0])
 KQD = torch.Tensor([20.0, 20.0, 20.0, 20.0, 12.0, 12.0, 8.0])
+# Polymetis' own safety limits for the FR3 (fairo/polymetis/conf/robot_client/franka_hardware.yaml):
+# exceeding one stops our controller (the trial then ends as robot_error)
+JOINT_POS_UPPER = np.array([2.64, 1.68, 2.80, -0.26, 2.70, 4.41, 2.91])
+JOINT_POS_LOWER = np.array([-2.64, -1.68, -2.80, -2.94, -2.70, 0.65, -2.91])
+JOINT_VEL_LIMIT = np.array([2.075, 2.075, 2.075, 2.075, 2.51, 2.51, 2.51])
 
 
 def precise_wait(t_end: float, slack_time: float = 0.001, time_func=time.monotonic):
@@ -320,15 +325,19 @@ def main():
         tip_mat = convert_wrist2tip(wrist_mat)
         tip_pose = torch.cat(poly_util.mat2polypose(tip_mat), dim=-1)  # pos, quat xyzw
         q = robot.get_joint_positions()
-        ee_vel = robot.robot_model.compute_jacobian(q) @ robot.get_joint_velocities()
+        qd = robot.get_joint_velocities()
+        ee_vel = robot.robot_model.compute_jacobian(q) @ qd
         width = gripper.get_state().width
         robot_state = np.concatenate([tip_pose.numpy(), ee_vel.numpy(), [width]]).astype(np.float32)
-        return dict(wrist=read_rgb(wrist_pipe), front=read_rgb(front_pipe), robot_state=robot_state), tip_mat
+        obs = dict(wrist=read_rgb(wrist_pipe), front=read_rgb(front_pipe), robot_state=robot_state,
+                   joint_pos=q.numpy().astype(np.float32), joint_vel=qd.numpy().astype(np.float32))
+        return obs, tip_mat
 
     save_dir = Path(args.save_dir)
     save_dir.mkdir(parents=True, exist_ok=True)
     log = dict(args=vars(args), policy=info, camera_settings=camera_settings, home=home.numpy(),
-               t=[], robot_state=[], action=[], new_chunk=[], infer_ms=[], toggles=[], pauses=[])
+               t=[], robot_state=[], joint_pos=[], joint_vel=[], action=[], new_chunk=[], infer_ms=[],
+               toggles=[], pauses=[])
     start_stamp = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
     video = None
     if not args.no_video:
@@ -382,7 +391,7 @@ def main():
                 break
 
             t_cycle_end = t_start + (iter_idx + 1) * dt
-            reply = policy.call(cmd="act", **obs)
+            reply = policy.call(cmd="act", wrist=obs["wrist"], front=obs["front"], robot_state=obs["robot_state"])
             action = reply["action"]
             target_tip = action2pose_mat(action)
 
@@ -431,6 +440,8 @@ def main():
 
             log["t"].append(time.monotonic())
             log["robot_state"].append(obs["robot_state"])
+            log["joint_pos"].append(obs["joint_pos"])  # rad, read together with robot_state
+            log["joint_vel"].append(obs["joint_vel"])  # rad/s
             log["action"].append(action)
             log["new_chunk"].append(reply["new_chunk"])
             log["infer_ms"].append(reply["infer_ms"])
@@ -484,7 +495,14 @@ def main():
                 f"{np.median(chunk_ms):.0f} ms, gripper toggles {len(log['toggles'])}"
                 + (f", late steps {n_late}" if precise else "")
             )
-        stem = f"{datetime.now().strftime('%Y-%m-%dT%H:%M:%S')}_{outcome}"
+            # Closest approach to the Polymetis safety limits (franka_hardware.yaml), per joint
+            q, qd = np.array(log["joint_pos"]), np.array(log["joint_vel"])
+            pos_margin = np.minimum(JOINT_POS_UPPER - q.max(0), q.min(0) - JOINT_POS_LOWER)
+            print("Joint limits, closest approach per joint 1-7: position margin (deg) "
+                  + " ".join(f"{m:.0f}" for m in np.degrees(pos_margin))
+                  + " | peak |velocity| / limit "
+                  + " ".join(f"{v:.2f}" for v in np.abs(qd).max(0) / JOINT_VEL_LIMIT))
+        stem =f"{datetime.now().strftime('%Y-%m-%dT%H:%M:%S')}_{outcome}"
         if video is not None:
             print("Video: finishing the encoding...")
             if video.close():
