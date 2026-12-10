@@ -43,6 +43,9 @@ recorded D_real:
 - Gripper wait: like minimal.py, the loop stops for 1.5 s after each gripper toggle (arm held,
   no policy calls). --no_gripper_pause keeps the loop running instead, as teleop (which recorded
   the 15 steps after a toggle) and the sim did.
+- Chunk smoothing is set on policy_server (--blend-steps, --prefetch). After a gripper wait or a
+  pause this script asks it to drop a chunk predicted ahead (--prefetch), since that chunk saw the
+  arm before the wait.
 - Rotation 6D -> matrix in numpy (same convention as pytorch3d, which this env lacks).
 - No CollectInferHelper (--log-ci) and no state-observation mode.
 """
@@ -336,7 +339,7 @@ def main():
     save_dir = Path(args.save_dir)
     save_dir.mkdir(parents=True, exist_ok=True)
     log = dict(args=vars(args), policy=info, camera_settings=camera_settings, home=home.numpy(),
-               t=[], robot_state=[], joint_pos=[], joint_vel=[], action=[], new_chunk=[], infer_ms=[],
+               t=[], robot_state=[], joint_pos=[], joint_vel=[], action=[], new_chunk=[], infer_ms=[], chunk_ms=[],
                toggles=[], pauses=[])
     start_stamp = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
     video = None
@@ -378,6 +381,8 @@ def main():
                 running = not running
                 print("Paused (p to resume)" if not running else "Resumed")
                 log["pauses"].append((iter_idx, running))
+                if running:
+                    policy.call(cmd="drop_prefetch")  # a chunk predicted before the pause is stale
             prev_pause_key = pause_key
             if not running:
                 time.sleep(dt)
@@ -445,6 +450,7 @@ def main():
             log["action"].append(action)
             log["new_chunk"].append(reply["new_chunk"])
             log["infer_ms"].append(reply["infer_ms"])
+            log["chunk_ms"].append(reply.get("chunk_ms"))
 
             width_cm = 100 * float(obs["robot_state"][-1])
             step_text = (f"step {iter_idx}  gripper {width_cm:.1f}cm"
@@ -462,6 +468,7 @@ def main():
                         record(read_rgb(wrist_pipe), read_rgb(front_pipe),
                                f"step {iter_idx}  gripper {verb} wait {k + 1}  {width_cm:.1f}cm", (255, 200, 0))
                     precise_wait(t_wait + (k + 1) * dt)
+                policy.call(cmd="drop_prefetch")  # policy_server --prefetch: that chunk saw the arm before the wait
                 t_cycle_end = time.monotonic() + dt
                 t_start = t_cycle_end - (iter_idx + 1) * dt
 
@@ -488,7 +495,7 @@ def main():
         n = len(log["t"])
         if n > 1:
             steps_dt = np.diff(log["t"])
-            chunk_ms = [m for m, c in zip(log["infer_ms"], log["new_chunk"]) if c]
+            chunk_ms = [m for m in log["chunk_ms"] if m is not None]
             print(
                 f"{n} steps, {outcome}. Step period median {1000 * np.median(steps_dt):.0f} ms "
                 f"(p90 {1000 * np.percentile(steps_dt, 90):.0f}), chunk inference median "

@@ -100,9 +100,9 @@ class DiffusionPolicy(Actor):
             ).prev_sample
 
         # Store the remaining actions in the previous action to warm start the next horizon
-        self.prev_naction[:, : self.pred_horizon - self.action_horizon, :] = naction[
-            :, self.action_horizon :, :
-        ]
+        # (shifted by the number of actions executed before the next prediction)
+        shift = self.executed_per_prediction
+        self.prev_naction[:, : self.pred_horizon - shift, :] = naction[:, shift:, :]
 
         return naction
 

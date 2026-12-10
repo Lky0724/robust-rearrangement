@@ -269,6 +269,24 @@ if __name__ == "__main__":
         default=4,
         help="Diffusion denoising steps per chunk (DDIM); 4 was hard-coded before, minimal.py uses 8",
     )
+    parser.add_argument(
+        "--blend-steps",
+        type=int,
+        default=0,
+        help="Crossfade the first N actions of each new chunk with the previous chunk's plan (0 = off)",
+    )
+    parser.add_argument(
+        "--temporal-ensemble",
+        action="store_true",
+        help="Predict a chunk every step and average the overlapping chunks (ACT style)",
+    )
+    parser.add_argument("--te-horizon", type=int, default=8, help="Chunks averaged with --temporal-ensemble")
+    parser.add_argument("--te-decay", type=float, default=0.01, help="Weight exp(-decay*i), i=0 oldest chunk")
+    parser.add_argument(
+        "--prefetch",
+        action="store_true",
+        help="Predict the next chunk at the last step of the current one (one step older observation)",
+    )
     parser.add_argument("--wt-type", type=str, default="best_success_rate")
 
     parser.add_argument("--stop-after-n-success", type=int, default=0)
@@ -420,9 +438,17 @@ if __name__ == "__main__":
                 if args.action_horizon is not None:
                     assert 1 <= args.action_horizon <= actor.pred_horizon
                     actor.action_horizon = args.action_horizon
+                actor.set_chunk_smoothing(
+                    blend_steps=args.blend_steps,
+                    temporal_ensemble=args.temporal_ensemble,
+                    te_horizon=args.te_horizon,
+                    te_decay=args.te_decay,
+                    prefetch=args.prefetch,
+                )
                 print(
                     f"Denoising steps: {getattr(actor, 'inference_steps', None)}, "
-                    f"actions executed per chunk: {actor.action_horizon}"
+                    f"actions executed per chunk: {actor.action_horizon}, "
+                    f"chunk smoothing: {actor.chunk_smoothing_info()}"
                 )
 
                 if args.wt_path:

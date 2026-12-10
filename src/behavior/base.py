@@ -15,6 +15,7 @@ from src.common.geometry import proprioceptive_quat_xyzw_to_rot_6d
 from src.common.vision import FrontCameraTransform, WristCameraTransform
 
 import src.common.geometry as C
+from src.behavior.chunk_smoothing import TemporalEnsembler, crossfade_chunk
 
 
 # Update the PostInitCaller to be compatible
@@ -79,6 +80,17 @@ class Actor(torch.nn.Module, PrintParamCountMixin, metaclass=PostInitCaller):
         # A queue of the next actions to be executed in the current horizon
         self.observations = deque(maxlen=self.obs_horizon)
         self.actions = deque(maxlen=self.action_horizon)
+
+        # Smoothing across chunks (src/behavior/chunk_smoothing.py), off by default.
+        # Set with set_chunk_smoothing() after the actor is built.
+        self.blend_steps = 0
+        self.ensembler = None
+        self._chunk_rest = None  # crossfade: the previous chunk's actions after the executed ones
+        # Prefetch: predict the next chunk at the last step of the current one (set_chunk_smoothing)
+        self.prefetch = False
+        self.defer_prefetch = False  # True: the caller runs run_prefetch() itself (policy_server, after replying)
+        self._prefetch_nobs = None
+        self._next_chunk = None
 
         self.observation_type = cfg.observation_type
 
@@ -332,6 +344,17 @@ class Actor(torch.nn.Module, PrintParamCountMixin, metaclass=PostInitCaller):
         raise NotImplementedError
 
     def _sample_action_pred(self, nobs):
+        # Add the actions to the queue
+        # only take action_horizon number of actions
+        action_pred = self._predict_action_chunk(nobs)
+        actions = deque()
+        for i in range(self.action_horizon):
+            actions.append(action_pred[:, i, :])
+
+        return actions
+
+    def _predict_action_chunk(self, nobs):
+        """The whole predicted chunk from the current step on, unnormalized and absolute: (B, T, action_dim)."""
         # Predict normalized action
         # (B, candidates, pred_horizon, action_dim)
         naction = self._normalized_action(nobs)
@@ -367,15 +390,68 @@ class Actor(torch.nn.Module, PrintParamCountMixin, metaclass=PostInitCaller):
             # Convert the absolute quat to 6D rotation
             action_pred[:, :, 3:9] = C.quat_xyzw_to_rot_6d(action_quat_xyzw)
 
-        # Add the actions to the queue
-        # only take action_horizon number of actions
         start = self.obs_horizon - 1 if self.predict_past_actions else 0
-        end = start + self.action_horizon
-        actions = deque()
-        for i in range(start, end):
-            actions.append(action_pred[:, i, :])
+        return action_pred[:, start:]
 
-        return actions
+    def set_chunk_smoothing(
+        self,
+        blend_steps: int = 0,
+        temporal_ensemble: bool = False,
+        te_horizon: int = 8,
+        te_decay: float = 0.01,
+        prefetch: bool = False,
+    ):
+        """Switch on smoothing across chunks (see src/behavior/chunk_smoothing.py).
+
+        blend_steps > 0: crossfade the first blend_steps actions of each new chunk with the old plan.
+        temporal_ensemble: predict every step and average the last te_horizon chunks (ACT style);
+        action_horizon is then ignored.
+        prefetch: predict the next chunk from the observation of the current chunk's last step, and
+        execute it from its second action on (its first is for the step that was just executed). The
+        observation is one step older, but on the robot the prediction runs while the arm executes, so
+        the first command of each chunk is not delayed by inference. Works with blend_steps.
+        """
+        assert not (blend_steps and temporal_ensemble), "use either crossfade or temporal ensembling"
+        assert not (prefetch and temporal_ensemble), "temporal ensembling predicts every step already"
+        assert not prefetch or self.action_horizon < self.pred_horizon - (
+            self.obs_horizon - 1 if self.predict_past_actions else 0
+        ), "prefetch needs one predicted action beyond action_horizon"
+        assert self.action_type != "delta", "chunk smoothing needs absolute poses"
+        assert blend_steps <= self.action_horizon
+        self.blend_steps = blend_steps
+        self.ensembler = TemporalEnsembler(te_horizon, te_decay) if temporal_ensemble else None
+        self.prefetch = prefetch
+        self.reset()
+
+    def chunk_smoothing_info(self) -> str:
+        if self.ensembler is not None:
+            return f"temporal ensembling (last {self.ensembler.horizon} chunks, decay {self.ensembler.decay})"
+        parts = []
+        if self.blend_steps:
+            parts.append(f"crossfade over the first {self.blend_steps} actions of each chunk")
+        if self.prefetch:
+            parts.append("next chunk predicted one step early")
+        return ", ".join(parts) or "off"
+
+    @torch.no_grad()
+    def run_prefetch(self) -> bool:
+        """Predict the next chunk if the last action of the current one was just handed out."""
+        if self._prefetch_nobs is None:
+            return False
+        # The chunk starts at the step whose observation it saw, which has been executed: drop that action
+        self._next_chunk = self._predict_action_chunk(self._prefetch_nobs)[:, 1:]
+        self._prefetch_nobs = None
+        return True
+
+    def drop_prefetch(self):
+        """Forget a prefetched chunk (e.g. after a pause, when its observation is stale)."""
+        self._prefetch_nobs = None
+        self._next_chunk = None
+
+    @property
+    def executed_per_prediction(self) -> int:
+        """Actions executed between predictions (what the warm start shifts the old chunk by)."""
+        return 1 if self.ensembler is not None else self.action_horizon
 
     @torch.no_grad()
     def action_pred(self, batch):
@@ -411,12 +487,32 @@ class Actor(torch.nn.Module, PrintParamCountMixin, metaclass=PostInitCaller):
         # Normalize observations
         nobs = self._normalized_obs(self.observations, flatten=self.flatten_obs)
 
+        # Temporal ensembling: predict every step
+        if self.ensembler is not None:
+            return self.ensembler.step(self._predict_action_chunk(nobs))
+
         # If the queue is empty, fill it with the predicted actions
         if not self.actions:
-            self.actions = self._sample_action_pred(nobs)
+            if self.blend_steps or self.prefetch:
+                if self._next_chunk is not None:
+                    chunk, self._next_chunk = self._next_chunk, None
+                else:
+                    chunk = self._predict_action_chunk(nobs)
+                if self.blend_steps and self._chunk_rest is not None:
+                    chunk = crossfade_chunk(self._chunk_rest, chunk, self.blend_steps)
+                self._chunk_rest = chunk[:, self.action_horizon :]
+                self.actions = deque(chunk[:, i] for i in range(self.action_horizon))
+            else:
+                self.actions = self._sample_action_pred(nobs)
 
         # Return the first action in the queue
-        return self.actions.popleft()
+        action = self.actions.popleft()
+        if self.prefetch and not self.actions:
+            # Last action of this chunk: predict the next one from this observation
+            self._prefetch_nobs = nobs
+            if not self.defer_prefetch:
+                self.run_prefetch()
+        return action
 
     # @torch.compile
     def action_normalized(self, obs: Dict[str, torch.Tensor]):
@@ -653,6 +749,10 @@ class Actor(torch.nn.Module, PrintParamCountMixin, metaclass=PostInitCaller):
         """
         self.actions.clear()
         self.observations.clear()
+        self._chunk_rest = None
+        self.drop_prefetch()
+        if self.ensembler is not None:
+            self.ensembler.reset()
 
     # === Mode Toggle ===
     def train(self, mode=True):

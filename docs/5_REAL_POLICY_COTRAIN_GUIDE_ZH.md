@@ -419,6 +419,9 @@ python -m src.real.minimal_fr3 --save_dir data/eval/real/one_leg/4999
 | `--no_gripper_pause` | 关 | 默认和 `minimal.py` 一样，夹爪每次开合后整个循环停 1.5 s：不调用策略、不发新目标，机械臂保持最后的目标。加上这个选项后循环照常运行，和录 D_real（遥操作在开合后继续记录 15 步）以及仿真数据一致，策略能看到夹爪合拢的过程。原作者真机上用的是带暂停的版本，这个选项还没有在真机上比较过 |
 | `--server_ip` | localhost | Polymetis 服务器地址 |
 | `policy_server --inference-steps / --action-horizon` | 8 / 8 | 和 `minimal.py` 相同；仿真实验没找到更好的设置（[5b](5b_PI_REAL_SIM_EVAL_ANALYSIS_ZH.md) §6.1） |
+| `policy_server --blend-steps N` | 0（关） | 动作块交界处交叉过渡：新动作块的前 N 步和上一个动作块对这几步的计划按 1/(N+1)、…、N/(N+1) 逐步过渡，夹爪指令只用新动作块的。用来减小交界处目标的跳变（[5b](5b_PI_REAL_SIM_EVAL_ANALYSIS_ZH.md) §7.1）。真机上推荐用 `--blend-steps 3`（§7.2） |
+| `policy_server --temporal-ensemble` | 关 | 时间集成（ACT 的做法）：每步都推理，执行最近 `--te-horizon`（默认 8）个动作块对当前这一步的动作的加权平均，权重 exp(−`--te-decay`·i)，i = 0 是最旧的（默认 0.01，接近平均）。夹爪也取平均。每步推理约 35 ms，10 Hz 来得及。和 `--blend-steps` 二选一。**真机上抓桌腿时会转过头，不推荐**（[5b](5b_PI_REAL_SIM_EVAL_ANALYSIS_ZH.md) §7.2） |
+| `policy_server --prefetch` | 关 | 提前一步推理：每个动作块执行到最后一步时，先把这一步的动作回给 `minimal_fr3`，再用这一步的观测预测下一个动作块（从它的第 2 个动作开始执行，第 1 个对应刚执行完的这一步）。推理在机械臂执行这一步的 100 ms 里完成，新动作块的第一步不再晚约 30 ms，消除 130/70 ms 一长一短的节奏；代价是新动作块用的观测早 100 ms。可以和 `--blend-steps` 一起用。夹爪等待或暂停之后，`minimal_fr3` 会让服务器丢掉提前算好的动作块，下一步重新推理 |
 
 建议先测 epoch 4999，它在仿真里最好（16%）。`best_test_loss` 在仿真里只有 6%。
 
