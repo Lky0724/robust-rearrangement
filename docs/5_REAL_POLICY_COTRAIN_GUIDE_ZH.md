@@ -344,32 +344,83 @@ BF16 的提速（1.39 倍）低于 BF16 算力翻倍带来的上限，因为图�
 
 ## 8. 第 5 步：部署到 FR3
 
-1. **手动上传选好的 checkpoint**到这次训练的 WandB run：
+原来的 `src/real/minimal.py` 不能直接用在 FR3 上（2026-12-02 检查）：
 
-   ```python
-   import wandb
-   wandb.init(id="<run-id>", project="one_leg-real-cotrain", entity="kaiyuan-luo-agile-agile-robots", resume="must")
-   wandb.save("outputs/<date>/<time>/models/<run>/actor_chkpt_best_test_loss.pt", policy="now")
-   wandb.finish()
-   ```
+- 它要同时用 Polymetis/`rdt`（只在 `polymetis-local` 环境里，torch 1.13，只有 CPU）和策略代码（只在 `resip` 环境里，torch 2.3 + CUDA）。
+- Polymetis 服务器地址写死成原作者的 IP，`DiffIKWrapper` 的调用方式也和装好的 lars-dev 版本不符。
+- 只能从 WandB 下载模型。
+- 夹爪张开到 0.08 m，而遥操作时是 0.065 m。checkpoint 里夹爪宽度的范围是 0–0.0652 m，0.08 m 超出了训练范围。
+- 相机用自动曝光，D_real 录制时用的是 `src/real/camera_settings.py` 里的固定值。
 
-   文件名要能被 `-w` 匹配，默认 `best` 匹配 `actor_chkpt_best_test_loss.pt`。
+所以改成两个进程，`minimal.py` 保持不变：
 
-2. **空跑**：只计算动作、在 meshcat 里显示，机械臂不动。检查时序和坐标系。
+| 脚本 | 环境 | 作用 |
+|---|---|---|
+| [src/real/policy_server.py](../src/real/policy_server.py) | `resip` | 从本地 checkpoint 加载策略（checkpoint 自带训练配置，不需要 WandB），在 GPU 上推理，通过本机 zmq 每步返回一个动作。试验之间不用重新加载 |
+| [src/real/minimal_fr3.py](../src/real/minimal_fr3.py) | `polymetis-local` | 回到初始位姿、读相机和机器人状态、执行动作。上面几处不一致都按 `teleop_sm_fr3.py` 改过，改动列表在文件开头 |
 
-   ```bash
-   python -m src.real.minimal -p 6000 --save_dir <eval-log-dir> --run-id one_leg-real-cotrain/<run-id>
-   ```
+图像处理（腕部整张缩放，前视先裁中间 4:3 再缩放）和 14 维机器人状态（夹爪尖端位置、四元数、末端线速度和角速度、夹爪宽度）都和 `minimal.py` 一样，策略内部再转成 16 维。
 
-3. **真跑**：加 `-ex`，机械臂会动。
+**离线检查（2026-12-02，epoch 4999）**：把一条 D_real 示范的观测逐步发给 `policy_server`，开环比较预测结果和示范：
 
-   ```bash
-   python -m src.real.minimal -p 6000 --save_dir <eval-log-dir> --run-id one_leg-real-cotrain/<run-id> -ex
-   ```
+| | 腕部、前视顺序正确 | 腕部、前视对调（对照） |
+|---|---|---|
+| 预测目标位置和 1 步后实际位置的距离（中位数） | 0.85 cm | 1.37 cm |
+| 夹爪指令方向和示范一致的步数 | 97% | 72% |
 
-4. **评估**：从固定的一组初始零件位姿跑 10 次，分阶段记录是否成功（corner / grasp / insert / screw），和论文 Table II 一致。
+每个动作块推理约 30 ms（第一次约 0.4 s），一次往返约 7 ms。第一次在笔记本上启动 `policy_server` 时会下载 R3M 权重（约 330 MB），已经下载过。
 
-部署细节，包括夹爪切换逻辑，以及 rollout 不是严格 10 Hz 的问题，见 [4_REAL_ROBOT_FR3_GUIDE.md](4_REAL_ROBOT_FR3_GUIDE.md) §7。
+### 8.1 每次部署
+
+一共五个终端。前两个是 Polymetis 的机械臂服务器和夹爪服务器，和遥操作时一样（[4_FR3_ORIGINAL_CODE_TELEOP_TEST.md](4_FR3_ORIGINAL_CODE_TELEOP_TEST.md) §5.2，这里是不用实时内核的 Path B）。`minimal_fr3.py` 两个都要连，缺一个就会在启动时报错。
+
+```bash
+# 终端 1：Polymetis 机械臂服务器（polymetis-local）
+conda activate polymetis-local
+launch_robot.py robot_client=franka_hardware robot_client.executable_cfg.robot_ip=172.16.0.2 use_real_time=false
+
+# 终端 2：Polymetis 夹爪服务器（polymetis-local）
+conda activate polymetis-local
+launch_gripper.py gripper=franka_hand gripper.executable_cfg.robot_ip=172.16.0.2
+
+# 终端 3：策略（resip），在 ~/ResiP 下，一直开着
+conda activate resip
+python -m src.real.policy_server \
+  --wt-path outputs/2026-11-30/13-52-38.141960/models/cotrain-real45-synth488-bf16/actor_chkpt_4999.pt
+
+# 终端 4：meshcat（polymetis-local）
+conda activate polymetis-local
+meshcat-server
+
+# 终端 5：机械臂客户端（polymetis-local），在 ~/ResiP 下，每次运行是一次试验
+conda activate polymetis-local
+python -m src.real.minimal_fr3 --save_dir data/eval/real/one_leg/4999
+```
+
+停止 Polymetis 服务器时在各自终端按 Ctrl+C。如果再次启动时报 `Port unavailable`，说明旧的服务器还在运行，先执行 `pkill -9 run_server`。
+
+1. **空跑**（不加 `-ex`）：仍会先回到初始位姿，之后机械臂和夹爪都不再接收指令，夹爪切换只打印出来。在 meshcat 里看目标位姿是否合理。结束时会打印每步周期和推理时间。
+2. **真跑**：加 `-ex`。手里拿着急停（enabling device）。
+3. 按键：`t` 成功、`n` 失败（都会结束这次试验并保存记录），`p` 暂停/继续，Ctrl-C 中止（记为 `aborted`）。每次试验保存 `<save_dir>/<时间>_<结果>.pkl`，包含每步的机器人状态、动作、推理时间和夹爪切换，不含图像。
+4. 下一次试验：摆好零件，重新运行终端 5 的命令，其他终端不用动。它会重新回到初始位姿（关节角带 ±5° 随机），并清空策略的观测队列和 warm start。
+
+常用选项：
+
+| 选项 | 默认 | 作用 |
+|---|---|---|
+| `--precise_wait` | 关 | 像遥操作一样严格按 10 Hz 运行。不加时保持 `minimal.py` 的节奏：动作块内每步之间 `sleep(0.025)`，实际约 12–16 Hz |
+| `--max_target_jump` | 0.08 | 真跑时，目标位置离当前夹爪尖端超过这个距离（m）就自动暂停，按 `p` 继续；0 关闭 |
+| `--max_steps` | 0（不限） | 超过这么多步自动记为失败 |
+| `--server_ip` | localhost | Polymetis 服务器地址 |
+| `policy_server --inference-steps / --action-horizon` | 8 / 8 | 和 `minimal.py` 相同；仿真实验没找到更好的设置（[5b](5b_PI_REAL_SIM_EVAL_ANALYSIS_ZH.md) §6.1） |
+
+建议先测 epoch 4999，它在仿真里最好（16%）。`best_test_loss` 在仿真里只有 6%。
+
+### 8.2 评估
+
+从固定的一组初始零件位姿跑 10 次，分阶段记录是否成功（corner / grasp / insert / screw），和论文 Table II 一致。重点看两件事：桌板有没有推到位（策略要等桌板到位才去夹桌腿），以及松手前桌腿有没有对准孔（[5b](5b_PI_REAL_SIM_EVAL_ANALYSIS_ZH.md) §4）。
+
+夹爪切换逻辑沿用 `minimal.py`：动作最后一维变号、绝对值超过 0.019，并且距上次切换超过 20 步时才切换，之后等 1.5 s。更多部署细节见 [4_REAL_ROBOT_FR3_GUIDE.md](4_REAL_ROBOT_FR3_GUIDE.md) §7。
 
 ---
 
