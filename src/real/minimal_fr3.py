@@ -177,6 +177,7 @@ class VideoRecorder:
         import cv2
         import imageio
 
+        self._find_ffmpeg()
         self.cv2, self.imageio = cv2, imageio
         self.path, self.fps = path, fps
         self.q = queue.Queue(maxsize=300)
@@ -184,6 +185,34 @@ class VideoRecorder:
         self.error = None
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
+
+    @staticmethod
+    def _find_ffmpeg():
+        """Make sure imageio gets a working ffmpeg, before the trial starts.
+
+        The polymetis-local env has a conda ffmpeg that can't load libopenh264.so.5, and once the
+        env is activated it comes first on PATH and hides the system one, so imageio finds none.
+        """
+        import subprocess
+
+        import imageio_ffmpeg
+
+        if os.environ.get("IMAGEIO_FFMPEG_EXE"):
+            return
+        try:
+            imageio_ffmpeg.get_ffmpeg_exe()
+            return
+        except RuntimeError:
+            pass
+        for exe in ("/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg"):
+            try:
+                if subprocess.run([exe, "-version"], capture_output=True).returncode == 0:
+                    os.environ["IMAGEIO_FFMPEG_EXE"] = exe
+                    print(f"Video: using {exe}")
+                    return
+            except OSError:
+                continue
+        raise RuntimeError("no working ffmpeg (sudo apt install ffmpeg, or set IMAGEIO_FFMPEG_EXE)")
 
     def add(self, wrist: np.ndarray, front: np.ndarray, status: str, color=(255, 255, 255)):
         try:
@@ -463,8 +492,10 @@ def main():
                 log["video"] = f"{stem}.mp4"
                 print(f"Saved {save_dir / f'{stem}.mp4'} ({video.n_frames} frames"
                       + (f", {video.n_dropped} dropped" if video.n_dropped else "") + ")")
-            elif video.path.exists():
-                video.path.unlink()
+            else:
+                print(f"Video: NOT saved ({video.error if video.error is not None else 'no frames'})")
+                if video.path.exists():
+                    video.path.unlink()
         path = save_dir / f"{stem}.pkl"
         with open(path, "wb") as f:
             pickle.dump(log, f)
