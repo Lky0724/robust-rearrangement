@@ -33,6 +33,12 @@ recorded D_real:
   current tip pose in position or in orientation.
 - When executing, the trial ends (outcome "robot_error") as soon as Polymetis no longer runs the
   joint impedance controller, e.g. after a safety-limit stop, instead of sending more targets.
+  Polymetis takes ~1.5 s to switch controllers after a stop, so a target check may pause the trial
+  first: it then says if a joint was near its velocity limit, and the log records
+  controller_stopped=True if the controller was gone when the trial ended.
+- --max_step_rot (18 deg): the target sent each step is at most this rotation from the current tip
+  orientation, as in teleop. The policy's targets are absolute and can run ahead of a lagging wrist
+  (2026-12-10 16:18: 28 deg lead after releasing the leg, joint 7 at 2.53 rad/s, safety stop).
 - One trial per run: t = success, n = fail (both end the run and save a log), p = pause/resume,
   Ctrl-C = abort (log saved as "aborted"). The policy's queues and warm start are reset at start.
 - Video: every trial also saves <save_dir>/<time>_<outcome>.mp4 next to its .pkl (--no_video turns
@@ -93,6 +99,9 @@ parser.add_argument("--max_target_jump", type=float, default=0.08,
 # Teleop commands at most ~18 deg per step (0.32 rad at full twist), re-anchored to the measured pose
 parser.add_argument("--max_target_rot", type=float, default=30.0,
                     help="Pause if a target orientation is this far (deg) from the current one; 0 = off")
+parser.add_argument("--max_step_rot", type=float, default=18.0,
+                    help="Send at most this rotation (deg) from the current tip orientation per step, about the "
+                         "same axis (teleop's per-step limit; D_real never exceeds 18.8). 0 = off")
 parser.add_argument("--no_video", action="store_true", help="Don't save the camera video of the trial")
 parser.add_argument("--no_gripper_pause", action="store_true",
                     help="Keep the loop running after a gripper toggle instead of minimal.py's 1.5 s wait")
@@ -340,7 +349,7 @@ def main():
     save_dir.mkdir(parents=True, exist_ok=True)
     log = dict(args=vars(args), policy=info, camera_settings=camera_settings, home=home.numpy(),
                t=[], robot_state=[], joint_pos=[], joint_vel=[], action=[], new_chunk=[], infer_ms=[], chunk_ms=[],
-               toggles=[], pauses=[])
+               toggles=[], pauses=[], rot_clamped=[])
     start_stamp = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
     video = None
     if not args.no_video:
@@ -411,6 +420,12 @@ def main():
             if args.execute and too_far:
                 print(f"Step {iter_idx}: target {' and '.join(too_far)} from the current tip pose, "
                       "pausing (p to resume)")
+                vel_ratio = np.abs(obs["joint_vel"]) / JOINT_VEL_LIMIT
+                if vel_ratio.max() > 0.9:
+                    # Polymetis needs ~1.5 s (stop, recovery) before is_running_policy() turns false
+                    j = int(np.argmax(vel_ratio))
+                    print(f"  Joint {j + 1} was at {100 * vel_ratio[j]:.0f}% of its velocity limit: probably a "
+                          "Polymetis safety stop (see the robot server's log); the arm no longer follows")
                 running = False
                 log["pauses"].append((iter_idx, False, " and ".join(too_far)))
                 continue
@@ -435,6 +450,15 @@ def main():
                 print(f"Step {iter_idx}: gripper {verb}" + ("" if args.execute else " (dry run: not sent)"))
                 log["toggles"].append((iter_idx, verb))
                 gripper_open, last_toggle_step, last_grasp = not gripper_open, 0, grasp
+
+            # Limit the rotation sent per step (the policy's target is absolute and can run ahead of a
+            # lagging wrist; a lead over ~26 deg drives joint 7 past its 2.51 rad/s limit)
+            if args.max_step_rot and rot > args.max_step_rot:
+                rotvec = st.Rotation.from_matrix(target_tip[:3, :3] @ tip_mat[:3, :3].T).as_rotvec()
+                target_tip = target_tip.copy()
+                target_tip[:3, :3] = (st.Rotation.from_rotvec(rotvec * args.max_step_rot / rot).as_matrix()
+                                      @ tip_mat[:3, :3])
+                log["rot_clamped"].append((iter_idx, float(rot)))
 
             if args.execute:
                 robot.update_desired_ee_pose(convert_tip2wrist(target_tip), dt=dt)
@@ -501,6 +525,8 @@ def main():
                 f"(p90 {1000 * np.percentile(steps_dt, 90):.0f}), chunk inference median "
                 f"{np.median(chunk_ms):.0f} ms, gripper toggles {len(log['toggles'])}"
                 + (f", late steps {n_late}" if precise else "")
+                + (f", rotation clamped to {args.max_step_rot:.0f} deg on {len(log['rot_clamped'])} steps"
+                   if log["rot_clamped"] else "")
             )
             # Closest approach to the Polymetis safety limits (franka_hardware.yaml), per joint
             q, qd = np.array(log["joint_pos"]), np.array(log["joint_vel"])
@@ -509,7 +535,17 @@ def main():
                   + " ".join(f"{m:.0f}" for m in np.degrees(pos_margin))
                   + " | peak |velocity| / limit "
                   + " ".join(f"{v:.2f}" for v in np.abs(qd).max(0) / JOINT_VEL_LIMIT))
-        stem =f"{datetime.now().strftime('%Y-%m-%dT%H:%M:%S')}_{outcome}"
+        if args.execute and outcome != "robot_error":
+            try:
+                log["controller_stopped"] = not robot.is_running_policy()
+            except Exception as e:
+                log["controller_stopped"] = None
+                print(f"Can't query the Polymetis controller: {e}")
+            if log["controller_stopped"]:
+                print("WARNING: Polymetis was no longer running the impedance controller at the end of the trial "
+                      "(e.g. a safety-limit stop, see the robot server's log); outcome kept as "
+                      f"'{outcome}', controller_stopped=True in the log")
+        stem = f"{datetime.now().strftime('%Y-%m-%dT%H:%M:%S')}_{outcome}"
         if video is not None:
             print("Video: finishing the encoding...")
             if video.close():
