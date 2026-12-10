@@ -35,12 +35,23 @@ recorded D_real:
   joint impedance controller, e.g. after a safety-limit stop, instead of sending more targets.
 - One trial per run: t = success, n = fail (both end the run and save a log), p = pause/resume,
   Ctrl-C = abort (log saved as "aborted"). The policy's queues and warm start are reset at start.
+- Video: every trial also saves <save_dir>/<time>_<outcome>.mp4 next to its .pkl (--no_video turns
+  it off): wrist | front at 640x480 each, the frames the policy got, with a status bar and the
+  front camera's 224x224 policy crop in yellow. Encoded to H.264 in a background thread, so the
+  10 Hz loop doesn't wait for it. The gripper wait and manual pauses are recorded too (one frame
+  per --frequency step, no policy calls), so the video plays in real time at --frequency fps.
+- Gripper wait: like minimal.py, the loop stops for 1.5 s after each gripper toggle (arm held,
+  no policy calls). --no_gripper_pause keeps the loop running instead, as teleop (which recorded
+  the 15 steps after a toggle) and the sim did.
 - Rotation 6D -> matrix in numpy (same convention as pytorch3d, which this env lacks).
 - No CollectInferHelper (--log-ci) and no state-observation mode.
 """
 
 import argparse
+import os
 import pickle
+import queue
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -79,6 +90,9 @@ parser.add_argument("--max_target_jump", type=float, default=0.08,
 # Teleop commands at most ~18 deg per step (0.32 rad at full twist), re-anchored to the measured pose
 parser.add_argument("--max_target_rot", type=float, default=30.0,
                     help="Pause if a target orientation is this far (deg) from the current one; 0 = off")
+parser.add_argument("--no_video", action="store_true", help="Don't save the camera video of the trial")
+parser.add_argument("--no_gripper_pause", action="store_true",
+                    help="Keep the loop running after a gripper toggle instead of minimal.py's 1.5 s wait")
 args = parser.parse_args()
 
 poly_util = PolymetisHelper()
@@ -148,6 +162,77 @@ def read_rgb(pipe) -> np.ndarray:
     return np.asanyarray(frames.get_color_frame().get_data()).copy()
 
 
+class VideoRecorder:
+    """wrist | front frames + a status bar -> H.264 mp4, encoded in a background thread.
+
+    The main loop only puts frames on a queue. If the encoder falls behind and the queue is full,
+    frames are dropped (and counted) rather than slowing the control loop down.
+    """
+
+    BAR_H = 32  # status bar height; 480 + 32 = 512 keeps both sides divisible by 16 for H.264
+    # The 224x224 center crop of the 320x240 front image the policy sees, at 640x480 (x2)
+    FRONT_CROP = ((96, 16), (543, 463))
+
+    def __init__(self, path: Path, fps: int):
+        import cv2
+        import imageio
+
+        self.cv2, self.imageio = cv2, imageio
+        self.path, self.fps = path, fps
+        self.q = queue.Queue(maxsize=300)
+        self.n_frames = self.n_dropped = 0
+        self.error = None
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def add(self, wrist: np.ndarray, front: np.ndarray, status: str, color=(255, 255, 255)):
+        try:
+            self.q.put_nowait((wrist, front, status, color))
+        except queue.Full:
+            self.n_dropped += 1
+
+    def _frame(self, wrist, front, status, color):
+        cv2 = self.cv2
+        h = wrist.shape[0]
+        frame = np.zeros((h + self.BAR_H, wrist.shape[1] + front.shape[1], 3), dtype=np.uint8)
+        frame[:h, : wrist.shape[1]] = wrist
+        frame[:h, wrist.shape[1] :] = front
+        (x0, y0), (x1, y1) = self.FRONT_CROP
+        cv2.rectangle(frame, (wrist.shape[1] + x0, y0), (wrist.shape[1] + x1, y1), (255, 255, 0), 1)
+        cv2.putText(frame, status, (8, h + 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 1, cv2.LINE_AA)
+        return frame  # RGB, as the cameras stream it
+
+    def _run(self):
+        writer = None
+        while True:
+            item = self.q.get()
+            if item is None:
+                break
+            if self.error is not None:
+                continue  # keep draining so add() never blocks
+            try:
+                frame = self._frame(*item)
+                if writer is None:
+                    writer = self.imageio.get_writer(
+                        # quality 5: ~4 MB per minute of real camera frames (6: ~15 MB, 7: ~50 MB)
+                        str(self.path), fps=self.fps, codec="libx264", quality=5,
+                        macro_block_size=16, ffmpeg_log_level="error",
+                    )
+                writer.append_data(frame)
+                self.n_frames += 1
+            except Exception as e:  # never take the rollout down because of the video
+                self.error = e
+                print(f"Video: recording stopped ({e})")
+        if writer is not None:
+            writer.close()
+
+    def close(self) -> bool:
+        """Finish encoding. Returns True if a video file was written."""
+        self.q.put(None)
+        self.thread.join()
+        return self.n_frames > 0 and self.path.exists()
+
+
 class PolicyClient:
     def __init__(self, port: int):
         self.sock = zmq.Context().socket(zmq.REQ)
@@ -215,6 +300,18 @@ def main():
     save_dir.mkdir(parents=True, exist_ok=True)
     log = dict(args=vars(args), policy=info, camera_settings=camera_settings, home=home.numpy(),
                t=[], robot_state=[], action=[], new_chunk=[], infer_ms=[], toggles=[], pauses=[])
+    start_stamp = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+    video = None
+    if not args.no_video:
+        try:
+            video = VideoRecorder(save_dir / f"recording_{start_stamp}.mp4", args.frequency)
+        except Exception as e:
+            print(f"Video: can't start recording, continuing without it ({e})")
+    run_tag = "" if args.execute else "DRY RUN  "
+
+    def record(wrist, front, step_text, color=(255, 255, 255)):
+        if video is not None:
+            video.add(wrist, front, f"{run_tag}t {time.monotonic() - t_trial:5.1f}s  {step_text}", color)
 
     keyboard = KeyboardInterface()
     gripper_open, last_grasp, last_toggle_step = True, -1.0, 0
@@ -228,7 +325,7 @@ def main():
     time.sleep(1.0)
 
     obs, tip_mat = get_obs()
-    t_start = time.monotonic()
+    t_start = t_trial = time.monotonic()
     try:
         while True:
             _, key = keyboard.get_action()
@@ -245,8 +342,9 @@ def main():
                 log["pauses"].append((iter_idx, running))
             prev_pause_key = pause_key
             if not running:
-                time.sleep(0.1)
+                time.sleep(dt)
                 obs, tip_mat = get_obs()
+                record(obs["wrist"], obs["front"], f"step {iter_idx}  PAUSED (p to resume)", (255, 80, 80))
                 t_start = time.monotonic() - iter_idx * dt  # resume on a fresh schedule
                 continue
             if args.max_steps and iter_idx >= args.max_steps:
@@ -308,8 +406,22 @@ def main():
             log["new_chunk"].append(reply["new_chunk"])
             log["infer_ms"].append(reply["infer_ms"])
 
-            if toggled and args.execute:
-                time.sleep(GRIPPER_TOGGLE_PAUSE_S)  # minimal.py: let the gripper finish
+            width_cm = 100 * float(obs["robot_state"][-1])
+            step_text = (f"step {iter_idx}  gripper {width_cm:.1f}cm"
+                         + (f"  -> {verb.upper()}" if toggled else "")
+                         + ("  new chunk" if reply["new_chunk"] else ""))
+            record(obs["wrist"], obs["front"], step_text, (255, 200, 0) if toggled else (255, 255, 255))
+
+            if toggled and args.execute and not args.no_gripper_pause:
+                # minimal.py: let the gripper finish. No policy calls and no new targets (the arm holds
+                # its last one); the cameras are still read once per step for the video.
+                t_wait = time.monotonic()
+                for k in range(round(GRIPPER_TOGGLE_PAUSE_S / dt)):
+                    if video is not None:
+                        width_cm = 100 * gripper.get_state().width
+                        record(read_rgb(wrist_pipe), read_rgb(front_pipe),
+                               f"step {iter_idx}  gripper {verb} wait {k + 1}  {width_cm:.1f}cm", (255, 200, 0))
+                    precise_wait(t_wait + (k + 1) * dt)
                 t_cycle_end = time.monotonic() + dt
                 t_start = t_cycle_end - (iter_idx + 1) * dt
 
@@ -343,7 +455,17 @@ def main():
                 f"{np.median(chunk_ms):.0f} ms, gripper toggles {len(log['toggles'])}"
                 + (f", late steps {n_late}" if precise else "")
             )
-        path = save_dir / f"{datetime.now().strftime('%Y-%m-%dT%H:%M:%S')}_{outcome}.pkl"
+        stem = f"{datetime.now().strftime('%Y-%m-%dT%H:%M:%S')}_{outcome}"
+        if video is not None:
+            print("Video: finishing the encoding...")
+            if video.close():
+                os.replace(video.path, save_dir / f"{stem}.mp4")
+                log["video"] = f"{stem}.mp4"
+                print(f"Saved {save_dir / f'{stem}.mp4'} ({video.n_frames} frames"
+                      + (f", {video.n_dropped} dropped" if video.n_dropped else "") + ")")
+            elif video.path.exists():
+                video.path.unlink()
+        path = save_dir / f"{stem}.pkl"
         with open(path, "wb") as f:
             pickle.dump(log, f)
         print(f"Saved {path}")
