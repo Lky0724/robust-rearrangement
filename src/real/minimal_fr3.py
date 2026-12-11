@@ -198,6 +198,22 @@ def action2pose_mat(action: np.ndarray) -> np.ndarray:
     return mat
 
 
+def wait_gripper_closed(gripper, timeout: float = 3.0, period: float = 0.1, n_stable: int = 3) -> list:
+    """Polls the gripper width until it has moved in from open and then changed by less than 0.5 mm over
+    n_stable periods, or until timeout. Polymetis' blocking=True only waits for the server to take the
+    command, not for the fingers to stop. Returns the widths read (m); the last one is the result."""
+    widths = [float(gripper.get_state().width)]
+    t_end = time.monotonic() + timeout
+    while time.monotonic() < t_end:
+        time.sleep(period)
+        widths.append(float(gripper.get_state().width))
+        recent = widths[-(n_stable + 1):]
+        if (len(recent) == n_stable + 1 and recent[-1] < GRIPPER_OPEN_WIDTH - 0.005
+                and max(recent) - min(recent) < 0.0005):
+            break
+    return widths
+
+
 def hand_over_leg(gripper) -> float:
     """--start insert_screw: the operator puts the leg in the open hand, Enter closes it. Repeats until
     the width says the leg is held. Returns the width (m)."""
@@ -205,14 +221,17 @@ def hand_over_leg(gripper) -> float:
         input("\nPut the leg between the fingers as in the demos: hanging straight down, threaded end down, "
               "fingers on the top block (the face with the number). Hold it there and press Enter to close.")
         gripper.grasp(0.07, 70, blocking=True)  # same speed and force as the policy's grasps
-        time.sleep(0.5)
-        width = float(gripper.get_state().width)
+        widths = wait_gripper_closed(gripper)
+        width = widths[-1]
         if LEG_HELD_WIDTH[0] <= width <= LEG_HELD_WIDTH[1]:
-            print(f"Leg held, gripper {100 * width:.1f} cm")
+            print(f"Leg held, gripper {100 * width:.1f} cm ({0.1 * (len(widths) - 1):.1f} s to settle)")
             return width
         print(f"Gripper at {100 * width:.1f} cm, outside {100 * LEG_HELD_WIDTH[0]:.1f}-{100 * LEG_HELD_WIDTH[1]:.1f} cm "
               "(the demos hold the leg at 2.8-2.9 cm): opening, try again")
+        print("  widths read every 0.1 s after the grasp command (cm): "
+              + " ".join(f"{100 * w:.1f}" for w in widths))
         gripper.goto(GRIPPER_OPEN_WIDTH, 0.05, 0.1, blocking=True)
+        time.sleep(1.0)  # let it open before the next try
 
 
 def move_to_insert_screw_start(robot, rng: np.random.Generator) -> dict:
