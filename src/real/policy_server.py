@@ -15,7 +15,7 @@ robot state is the 14-d [tip pos, tip quat xyzw, ee lin vel, ee ang vel, gripper
 actor turns into the 16-d state it was trained on.
 
 Requests (pickled dicts on a REQ/REP socket):
-    {"cmd": "info"}   -> checkpoint path, epoch, observation/state/control settings, inference and
+    {"cmd": "info"}   -> checkpoint path, epoch, task, observation/state/control settings, inference and
                          chunk smoothing settings
     {"cmd": "reset"}  -> clears the observation and action queues and the warm-start chunk
     {"cmd": "drop_prefetch"} -> forgets a chunk predicted ahead with --prefetch (its observation is stale
@@ -84,7 +84,7 @@ def load_actor(path: str, device: torch.device) -> Actor:
     )
     actor.defer_prefetch = True  # main() runs it after sending the reply
     print(
-        f"Loaded {path} (epoch {ckpt.get('epoch')}): observation {config.observation_type}, "
+        f"Loaded {path} (epoch {ckpt.get('epoch')}, task {config.get('task')}): observation {config.observation_type}, "
         f"robot_state_dim {config.robot_state_dim}, control {config.control.control_mode}, "
         f"obs_horizon {actor.obs_horizon}, pred_horizon {actor.pred_horizon}"
     )
@@ -144,6 +144,7 @@ def main():
             reply = dict(
                 wt_path=args.wt_path,
                 epoch=epoch,
+                task=config.get("task"),
                 observation_type=config.observation_type,
                 robot_state_dim=config.robot_state_dim,
                 control_mode=config.control.control_mode,

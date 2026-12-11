@@ -52,6 +52,12 @@ recorded D_real:
 - Chunk smoothing is set on policy_server (--blend-steps, --prefetch). After a gripper wait or a
   pause this script asks it to drop a chunk predicted ahead (--prefetch), since that chunk saw the
   arm before the wait.
+- --start insert_screw, for one_leg_insert_screw policies: after homing, the operator puts the leg in
+  the open hand and presses Enter; the gripper closes (retried until the width says the leg is held),
+  then the arm moves (Polymetis move_to_ee_pose, --start_move_s) to INSERT_SCREW_START (the demos'
+  typical insertion start) plus --start_pos_noise / --start_rot_noise. The policy starts with the
+  gripper closed. This setup also runs in a dry run. A warning is printed if
+  the checkpoint's task doesn't match --start.
 - Rotation 6D -> matrix in numpy (same convention as pytorch3d, which this env lacks).
 - No CollectInferHelper (--log-ci) and no state-observation mode.
 """
@@ -105,6 +111,17 @@ parser.add_argument("--max_step_rot", type=float, default=18.0,
 parser.add_argument("--no_video", action="store_true", help="Don't save the camera video of the trial")
 parser.add_argument("--no_gripper_pause", action="store_true",
                     help="Keep the loop running after a gripper toggle instead of minimal.py's 1.5 s wait")
+parser.add_argument("--start", choices=["full", "insert_screw"], default="full",
+                    help="full: start from home with the gripper open (one_leg). insert_screw: after homing, the "
+                         "operator puts the leg in the hand, then the arm moves to the insertion start "
+                         "(one_leg_insert_screw policies)")
+parser.add_argument("--start_pos_noise", type=float, default=0.02,
+                    help="--start insert_screw: uniform noise (m) per axis added to the nominal start position")
+parser.add_argument("--start_rot_noise", type=float, default=5.0,
+                    help="--start insert_screw: rotation noise (deg, up to this angle about a random axis)")
+parser.add_argument("--start_move_s", type=float, default=4.0,
+                    help="--start insert_screw: duration (s) of the move from home to the start")
+parser.add_argument("--seed", type=int, default=None, help="Seed for the home and start noise (default: random)")
 args = parser.parse_args()
 
 poly_util = PolymetisHelper()
@@ -121,6 +138,13 @@ KQD = torch.Tensor([20.0, 20.0, 20.0, 20.0, 12.0, 12.0, 8.0])
 JOINT_POS_UPPER = np.array([2.64, 1.68, 2.80, -0.26, 2.70, 4.41, 2.91])
 JOINT_POS_LOWER = np.array([-2.64, -1.68, -2.80, -2.94, -2.70, 0.65, -2.91])
 JOINT_VEL_LIMIT = np.array([2.075, 2.075, 2.075, 2.075, 2.51, 2.51, 2.51])
+LEG_HELD_WIDTH = (0.023, 0.036)  # --start insert_screw: gripper width (m) that counts as holding the leg
+# --start insert_screw: nominal tip pose (robot base frame, quaternion xyzw). Median position and mean
+# orientation of the tip at the insertion mark (first step with skills == 1) of the 34 marked raw D_real
+# demos, where the insert_screw cut starts. Those starts span x 52-65, y 10-19, z 11.5-22 cm and are
+# within 10 deg (median) / 20 deg (max) of this orientation, which is tilted 15 deg from straight down.
+INSERT_SCREW_START_POS = np.array([0.5895, 0.1424, 0.1820])
+INSERT_SCREW_START_QUAT = np.array([-0.9890, -0.0711, -0.1252, 0.0329])
 
 
 def precise_wait(t_end: float, slack_time: float = 0.001, time_func=time.monotonic):
@@ -172,6 +196,53 @@ def action2pose_mat(action: np.ndarray) -> np.ndarray:
     mat[:3, :3] = rot6d_to_matrix(action[3:9])
     mat[:3, 3] = action[:3]
     return mat
+
+
+def hand_over_leg(gripper) -> float:
+    """--start insert_screw: the operator puts the leg in the open hand, Enter closes it. Repeats until
+    the width says the leg is held. Returns the width (m)."""
+    while True:
+        input("\nPut the leg between the fingers as in the demos: hanging straight down, threaded end down, "
+              "fingers on the top block (the face with the number). Hold it there and press Enter to close.")
+        gripper.grasp(0.07, 70, blocking=True)  # same speed and force as the policy's grasps
+        time.sleep(0.5)
+        width = float(gripper.get_state().width)
+        if LEG_HELD_WIDTH[0] <= width <= LEG_HELD_WIDTH[1]:
+            print(f"Leg held, gripper {100 * width:.1f} cm")
+            return width
+        print(f"Gripper at {100 * width:.1f} cm, outside {100 * LEG_HELD_WIDTH[0]:.1f}-{100 * LEG_HELD_WIDTH[1]:.1f} cm "
+              "(the demos hold the leg at 2.8-2.9 cm): opening, try again")
+        gripper.goto(GRIPPER_OPEN_WIDTH, 0.05, 0.1, blocking=True)
+
+
+def move_to_insert_screw_start(robot, rng: np.random.Generator) -> dict:
+    """--start insert_screw: move the tip in a straight line (Polymetis move_to_ee_pose, min-jerk) to
+    INSERT_SCREW_START plus --start_pos_noise and --start_rot_noise. Returns what was done, for the log."""
+    nominal = np.eye(4)
+    nominal[:3, :3] = st.Rotation.from_quat(INSERT_SCREW_START_QUAT).as_matrix()
+    nominal[:3, 3] = INSERT_SCREW_START_POS
+    for attempt in range(10):
+        rotvec = rng.normal(size=3)
+        rotvec *= np.deg2rad(rng.uniform(0, args.start_rot_noise)) / np.linalg.norm(rotvec)
+        target = nominal.copy()
+        target[:3, :3] = st.Rotation.from_rotvec(rotvec).as_matrix() @ nominal[:3, :3]
+        target[:3, 3] += rng.uniform(-args.start_pos_noise, args.start_pos_noise, 3)
+        print(f"Start: tip target {np.round(100 * target[:3, 3], 1)} cm, {np.degrees(np.linalg.norm(rotvec)):.1f} deg "
+              f"from the nominal orientation. Moving there in {args.start_move_s:.0f} s...")
+        wrist_pos, wrist_quat = poly_util.mat2polypose(convert_tip2wrist(target))
+        # float32: the TorchScript IK misreads float64 tensors and returns a wrong solution
+        if robot.move_to_ee_pose(wrist_pos.float(), wrist_quat.float(), time_to_go=args.start_move_s):
+            break
+        print("  no IK solution, drawing new noise")
+    else:
+        raise RuntimeError("no reachable insert_screw start in 10 draws")
+    tip = convert_wrist2tip(poly_util.polypose2mat(robot.get_ee_pose()))
+    pos_err = np.linalg.norm(tip[:3, 3] - target[:3, 3])
+    rot_err = np.degrees(st.Rotation.from_matrix(tip[:3, :3] @ target[:3, :3].T).magnitude())
+    print(f"Reached the start: {100 * pos_err:.1f} cm / {rot_err:.1f} deg from the target")
+    if pos_err > 0.02 or rot_err > 5:
+        print("WARNING: the arm stopped far from the start target")
+    return dict(target_tip=target, reached_tip=tip, pos_err=float(pos_err), rot_err_deg=float(rot_err))
 
 
 def read_rgb(pipe) -> np.ndarray:
@@ -304,14 +375,29 @@ def main():
     print(f"Policy: {info}")
     assert info["observation_type"] == "image" and info["control_mode"] == "pos", info
     assert info["robot_state_dim"] == 16, "this script sends pos, quat, ee velocities and gripper width"
+    expected_start = {"one_leg": "full", "one_leg_insert_screw": "insert_screw"}.get(info.get("task"))
+    if expected_start is not None and expected_start != args.start:
+        print(f"\nWARNING: the checkpoint's task is {info['task']}, which starts with --start {expected_start}, "
+              f"not --start {args.start}\n")
     policy.call(cmd="reset")
+    rng = np.random.default_rng(args.seed)
 
     # Robot
     robot = DiffIKWrapper(robot_home=None, Kq=None, Kqd=None, ip_address=args.server_ip)
     gripper = GripperInterface(ip_address=args.server_ip)
     gripper.goto(GRIPPER_OPEN_WIDTH, 0.05, 0.1, blocking=False)
-    home = ROBOT_HOME + (2 * torch.rand(7) - 1) * np.deg2rad(5)
+    home = ROBOT_HOME + torch.from_numpy(rng.uniform(-1, 1, 7)).float() * np.deg2rad(5)
     robot.move_to_joint_positions(home)
+    start = None
+    if args.start == "insert_screw":
+        # Setup, done the same in a dry run: the policy should see the scene it starts from
+        held_width = hand_over_leg(gripper)
+        start = move_to_insert_screw_start(robot, rng)
+        start["held_width"] = held_width
+        start["width_after_move"] = float(gripper.get_state().width)
+        if not LEG_HELD_WIDTH[0] <= start["width_after_move"] <= LEG_HELD_WIDTH[1]:
+            print(f"WARNING: gripper at {100 * start['width_after_move']:.1f} cm after the move: the leg may have "
+                  "slipped")
     robot.start_joint_impedance(Kq=KQ, Kqd=KQD, adaptive=True)
 
     mc_vis = meshcat.Visualizer(zmq_url=f"tcp://127.0.0.1:{args.port_vis}")
@@ -347,7 +433,7 @@ def main():
 
     save_dir = Path(args.save_dir)
     save_dir.mkdir(parents=True, exist_ok=True)
-    log = dict(args=vars(args), policy=info, camera_settings=camera_settings, home=home.numpy(),
+    log = dict(args=vars(args), policy=info, camera_settings=camera_settings, home=home.numpy(), start=start,
                t=[], robot_state=[], joint_pos=[], joint_vel=[], action=[], new_chunk=[], infer_ms=[], chunk_ms=[],
                toggles=[], pauses=[], rot_clamped=[])
     start_stamp = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
@@ -364,7 +450,9 @@ def main():
             video.add(wrist, front, f"{run_tag}t {time.monotonic() - t_trial:5.1f}s  {step_text}", color)
 
     keyboard = KeyboardInterface()
-    gripper_open, last_grasp, last_toggle_step = True, -1.0, 0
+    # --start insert_screw starts closed on the leg: only an open command toggles first
+    gripper_open = args.start == "full"
+    last_grasp, last_toggle_step = (-1.0 if gripper_open else 1.0), 0
     running, prev_pause_key = True, False
     act_step, iter_idx, n_late = 0, 0, 0
     precise = not args.no_precise_wait

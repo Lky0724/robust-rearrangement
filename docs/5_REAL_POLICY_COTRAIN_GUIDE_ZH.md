@@ -399,10 +399,10 @@ python -m src.real.minimal_fr3 --save_dir data/eval/real/one_leg/4999
 
 停止 Polymetis 服务器时在各自终端按 Ctrl+C。如果再次启动时报 `Port unavailable`，说明旧的服务器还在运行，先执行 `pkill -9 run_server`。
 
-1. **空跑**（不加 `-ex`）：仍会先回到初始位姿，之后机械臂和夹爪都不再接收指令，夹爪切换只打印出来。在 meshcat 里看目标位姿是否合理。结束时会打印每步周期和推理时间。
+1. **空跑**（不加 `-ex`）：仍会先回到初始位姿（`--start insert_screw` 时还会合上夹爪、移到起点，§8.3），之后机械臂和夹爪都不再接收指令，夹爪切换只打印出来。在 meshcat 里看目标位姿是否合理。结束时会打印每步周期和推理时间。
 2. **真跑**：加 `-ex`。手里拿着急停（enabling device）。
 3. 按键：`t` 成功、`n` 失败（都会结束这次试验并保存记录），`p` 暂停/继续，Ctrl-C 中止（记为 `aborted`）。每次试验在 `<save_dir>` 下保存两个同名文件：
-   - `<时间>_<结果>.pkl`：每步的机器人状态（14 维）、7 个关节角和关节速度（`joint_pos`、`joint_vel`，rad 和 rad/s，和机器人状态同时读取）、动作（10 维，策略的原始输出）、时间戳、是否开始了新动作块、推理耗时（`infer_ms` 是这一步请求的耗时，`chunk_ms` 是这一步开始的动作块的推理耗时），以及夹爪切换、暂停和转角被限制（`rot_clamped`，步数和原始转角）的步数，不含图像。试验结束时还会打印每个关节离 Polymetis 位置限位最近的距离，以及峰值速度占速度上限的比例，接近 1 的就是差点触发保护的关节。
+   - `<时间>_<结果>.pkl`：每步的机器人状态（14 维）、7 个关节角和关节速度（`joint_pos`、`joint_vel`，rad 和 rad/s，和机器人状态同时读取）、动作（10 维，策略的原始输出）、时间戳、是否开始了新动作块、推理耗时（`infer_ms` 是这一步请求的耗时，`chunk_ms` 是这一步开始的动作块的推理耗时），以及夹爪切换、暂停和转角被限制（`rot_clamped`，步数和原始转角）的步数，`--start insert_screw` 时还有起点（`start`），不含图像。试验结束时还会打印每个关节离 Polymetis 位置限位最近的距离，以及峰值速度占速度上限的比例，接近 1 的就是差点触发保护的关节。
    - `<时间>_<结果>.mp4`：两台相机的视频，左边腕部、右边前视，各 640×480，就是每步发给策略的那两帧。前视画面上的黄框是策略实际看到的 224×224 区域，底部状态栏显示时间、步数、夹爪宽度、夹爪开合和新动作块。夹爪等待和手动暂停期间也会每 100 ms 录一帧（橙色和红色状态栏），所以按 10 fps 播放就是真实速度。H.264 编码，约每分钟 4 MB，VS Code 和浏览器都能直接播放。编码在后台线程里进行，不影响 10 Hz 的节奏；试验结束时要多等几秒完成编码。
    - 真跑时如果 Polymetis 停掉了阻抗控制器（例如触发了关节速度上限），试验会立即结束，记为 `robot_error`，不再继续发指令。之后重新运行终端 5 即可，它会重新启动阻抗控制器。
    - Polymetis 从安全停机到换掉控制器要约 1.5 s，这期间机械臂已经不动了，目标检查（`--max_target_jump`、`--max_target_rot`）可能先触发暂停。这时如果有关节速度接近上限，会提示"可能是 Polymetis 安全停机"。试验结束时如果控制器已经停了，会打印 WARNING，并在 pkl 里记 `controller_stopped = True`；结果仍按你按的键记录（例如 2026-12-10T16:18:58 记成了 success，但最后一圈没拧完就停了）。
@@ -420,6 +420,10 @@ python -m src.real.minimal_fr3 --save_dir data/eval/real/one_leg/4999
 | `--no_video` | 关 | 不录相机视频 |
 | `--no_gripper_pause` | 关 | 默认和 `minimal.py` 一样，夹爪每次开合后整个循环停 1.5 s：不调用策略、不发新目标，机械臂保持最后的目标。加上这个选项后循环照常运行，和录 D_real（遥操作在开合后继续记录 15 步）以及仿真数据一致，策略能看到夹爪合拢的过程。原作者真机上用的是带暂停的版本，这个选项还没有在真机上比较过 |
 | `--server_ip` | localhost | Polymetis 服务器地址 |
+| `--start` | full | `full`：从初始位姿、夹爪张开开始（one_leg）。`insert_screw`：先手动把桌腿放进夹爪，再移到示范的插入起点（one_leg_insert_screw，见 §8.3）。checkpoint 的 task 和这个选项对不上时会打印 WARNING |
+| `--start_pos_noise` / `--start_rot_noise` | 0.02 / 5 | `--start insert_screw`：在固定起点上加的位置噪声（m，每个轴均匀分布）和转角噪声（°，随机转轴，最大这么多） |
+| `--start_move_s` | 4 | `--start insert_screw`：从初始位姿移到起点用的时间（s） |
+| `--seed` | 随机 | 初始位姿噪声和起点抽样的随机种子 |
 | `policy_server --inference-steps / --action-horizon` | 8 / 8 | 和 `minimal.py` 相同；仿真实验没找到更好的设置（[5b](5b_PI_REAL_SIM_EVAL_ANALYSIS_ZH.md) §6.1） |
 | `policy_server --blend-steps N` | 0（关） | 动作块交界处交叉过渡：新动作块的前 N 步和上一个动作块对这几步的计划按 1/(N+1)、…、N/(N+1) 逐步过渡，夹爪指令只用新动作块的。用来减小交界处目标的跳变（[5b](5b_PI_REAL_SIM_EVAL_ANALYSIS_ZH.md) §7.1）。真机上推荐用 `--blend-steps 3`（§7.2） |
 | `policy_server --temporal-ensemble` | 关 | 时间集成（ACT 的做法）：每步都推理，执行最近 `--te-horizon`（默认 8）个动作块对当前这一步的动作的加权平均，权重 exp(−`--te-decay`·i)，i = 0 是最旧的（默认 0.01，接近平均）。夹爪也取平均。每步推理约 35 ms，10 Hz 来得及。和 `--blend-steps` 二选一。**真机上抓桌腿时会转过头，不推荐**（[5b](5b_PI_REAL_SIM_EVAL_ANALYSIS_ZH.md) §7.2） |
@@ -434,6 +438,33 @@ python -m src.real.minimal_fr3 --save_dir data/eval/real/one_leg/4999
 从固定的一组初始零件位姿跑 10 次，分阶段记录是否成功（corner / grasp / insert / screw），和论文 Table II 一致。重点看两件事：桌板有没有推到位（策略要等桌板到位才去夹桌腿），以及松手前桌腿有没有对准孔（[5b](5b_PI_REAL_SIM_EVAL_ANALYSIS_ZH.md) §4）。
 
 夹爪切换逻辑沿用 `minimal.py`：动作最后一维变号、绝对值超过 0.019，并且距上次切换超过 20 步时才切换，之后等 1.5 s（`--no_gripper_pause` 时不等）。更多部署细节见 [4_REAL_ROBOT_FR3_GUIDE.md](4_REAL_ROBOT_FR3_GUIDE.md) §7。
+
+### 8.3 one_leg_insert_screw 策略（`--start insert_screw`）
+
+这种策略只学了"手里拿着桌腿、从孔上方开始插入并拧紧"这一段。训练用的真机数据，是从完整示范里切出来的，起点是录制时按键标记的插入起点（[DATA_GUIDE.md](DATA_GUIDE.md) 的 segment 部分）。所以每次试验开始前，桌腿要已经在手里，机械臂要在孔的斜上方。
+
+```bash
+# 终端 3
+python -m src.real.policy_server \
+  --wt-path outputs/2026-12-09/15-58-21.976803/models/cotrain-olis-real45-synth447-bf16/actor_chkpt_3749.pt \
+  --blend-steps 3 --prefetch
+# 终端 5
+python -m src.real.minimal_fr3 --save_dir data/eval/real/one_leg_insert_screw/3749 --start insert_screw -ex
+```
+
+每次试验的流程：
+
+1. 摆好场景：桌板推到 fixture 角落，其他三条腿放在平时的位置，要插的那条腿拿在手里。
+2. 机械臂回到初始位姿，夹爪张开。终端提示后，把桌腿放进两指之间：桌腿竖直向下、螺纹端朝下，手指夹在顶端的方块上（印着编号的那一面对着腕部相机）。扶住桌腿按 Enter，夹爪合上（速度和力与策略抓取时相同）。
+3. 检查夹爪宽度：示范里拿着桌腿时是 2.8–2.9 cm，不在 2.3–3.6 cm 之间就重新张开，再放一次。
+4. 机械臂移到起点：固定起点 `INSERT_SCREW_START`（`minimal_fr3.py` 里的常量）加上随机噪声，和 home 位姿加随机噪声的做法一样。位置每个轴加 ±`--start_pos_noise`（默认 2 cm，均匀分布）；姿态绕一个随机方向的轴再转 0–`--start_rot_noise`（默认 5°，均匀分布），所以倾斜和绕竖直轴的朝向都会变。用 Polymetis 的 `move_to_ee_pose` 在 `--start_move_s` 秒内沿直线平滑移过去。终端会打印目标位姿和到达后的误差，移动后夹爪宽度不对会提示桌腿可能滑了。
+5. 策略开始运行，夹爪状态从"合上"开始，所以第一次切换只能是策略松手。
+
+空跑时第 2–4 步也照样执行（夹爪会合上、机械臂会移到起点），这样策略看到的就是它真正的起始画面，之后才不再发指令。pkl 里的 `start` 记录了目标和实际到达的夹爪尖位姿（`target_tip`、`reached_tip`，4×4）、两者的误差，以及合上后和移动后的夹爪宽度（`held_width`、`width_after_move`）。
+
+固定起点取自示范：46 条 D_real 示范里有 34 条带插入标记，取它们在标记那一步的夹爪尖位置中位数 (59.0, 14.2, 18.2) cm 和平均朝向（偏离竖直向下约 15°）。这 34 个起点本身分布在 x 52–65、y 10–19、z 11.5–22 cm，朝向离平均朝向中位数 10°、最多 20°，所以默认的 ±2 cm、5° 噪声仍在示范范围内，要覆盖更大的范围可以调大。插入时松手的高度约 8 cm，起点比它高约 10 cm。这些是录示范时机器人坐标系下的绝对位置，前提是 fixture 没有移动过。
+
+调用 `move_to_ee_pose` 时位姿要转成 `float32`：Polymetis 的 IK 是 TorchScript 写的，收到 `float64` 张量不会报错，但解出来的关节角是错的（同一个起点误差 754 mm，转成 `float32` 后 0.01 mm）。
 
 ---
 
