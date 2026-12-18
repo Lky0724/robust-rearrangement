@@ -1,13 +1,16 @@
 """
 Pick fixed exposure, gain and white balance for the two real cameras.
 
-Opens both cameras in the same mode as teleop (640x480 rgb8 + depth, 30 fps), starting from the
+Opens the cameras set in src/real/serials.py (None = not used) in the same mode as teleop (640x480 rgb8 + depth, 30 fps), starting from the
 values in src/real/camera_settings.py, and shows them side by side with clipped pixels in red.
 Set up the scene as for recording (lights, parts, arm in view) before tuning.
 
     # polymetis-local env, from the repo root, cameras plugged in, no teleop running
     python -m src.real.tune_camera_exposure            # live tuning
     python -m src.real.tune_camera_exposure --sweep    # exposure sweep -> table + image sheet
+    python -m src.real.tune_camera_exposure --camera wrist    # only this camera
+
+Exposure is shown and set in units of 100 us on every camera (see camera_settings.py).
 
 Live keys (they act on the selected camera, shown in yellow):
     1 / 2   select front / wrist
@@ -43,7 +46,9 @@ import pyrealsense2 as rs
 if os.path.isdir("/usr/share/fonts/truetype/dejavu"):
     os.environ["QT_QPA_FONTDIR"] = "/usr/share/fonts/truetype/dejavu"
 
-from src.real.camera_settings import COLOR_SETTINGS, apply_color_settings
+from src.real.camera_settings import (
+    COLOR_SETTINGS, apply_color_settings, exposure_scale, get_color_sensor, get_exposure
+)
 from src.real.serials import FRONT_CAMERA_SERIAL, WRIST_CAMERA_SERIAL
 
 W, H, FPS = 640, 480, 30
@@ -90,12 +95,12 @@ def settings_block(sensors):
     lines = ["COLOR_SETTINGS = {"]
     for name in NAMES:
         if name not in sensors:
-            lines.append(f'    "{name}": dict(exposure=None, gain=None, white_balance=None),')
+            lines.append(f'    "{name}": dict(' + ", ".join(f"{k}={v}" for k, v in COLOR_SETTINGS[name].items()) + "),")
             continue
         s = sensors[name]
         auto_e = s.get_option(rs.option.enable_auto_exposure) > 0
         auto_w = s.get_option(rs.option.enable_auto_white_balance) > 0
-        exp = "None" if auto_e else f"{s.get_option(rs.option.exposure):.0f}"
+        exp = "None" if auto_e else f"{get_exposure(s):.0f}"
         gain = "None" if auto_e else f"{s.get_option(rs.option.gain):.0f}"
         wb = "None" if auto_w else f"{s.get_option(rs.option.white_balance):.0f}"
         lines.append(f'    "{name}": dict(exposure={exp}, gain={gain}, white_balance={wb}),')
@@ -109,6 +114,11 @@ def nudge(sensor, option, value):
     if r.step > 0:
         value = r.min + round((value - r.min) / r.step) * r.step
     sensor.set_option(option, float(value))
+
+
+def nudge_exposure(sensor, value):
+    """nudge() for the exposure, in units of 100 us."""
+    nudge(sensor, rs.option.exposure, value * exposure_scale(sensor))
 
 
 def live(pipes, sensors, out_dir):
@@ -155,7 +165,7 @@ def live(pipes, sensors, out_dir):
             lines = [
                 f"{name}{' [selected]' if name == sel[0] else ''}",
                 ("exposure AUTO" if auto_e else
-                 f"exposure {s.get_option(rs.option.exposure):.0f}  gain {s.get_option(rs.option.gain):.0f}")
+                 f"exposure {get_exposure(s):.0f}  gain {s.get_option(rs.option.gain):.0f}")
                 + (f"  (frame exp {meta['exp']})" if "exp" in meta else ""),
                 "white balance AUTO" if auto_w else f"white balance {s.get_option(rs.option.white_balance):.0f} K",
                 f"{'region' if boxes[name] else 'policy box' if name == 'front' else 'frame'}: "
@@ -181,9 +191,9 @@ def live(pipes, sensors, out_dir):
             sel[0] = "wrist"
         elif k == ord("a"):
             if s.get_option(rs.option.enable_auto_exposure) > 0:
-                exp, gain = s.get_option(rs.option.exposure), s.get_option(rs.option.gain)
+                exp, gain = get_exposure(s), s.get_option(rs.option.gain)
                 s.set_option(rs.option.enable_auto_exposure, 0)
-                nudge(s, rs.option.exposure, exp)
+                nudge_exposure(s, exp)
                 nudge(s, rs.option.gain, gain)
             else:
                 s.set_option(rs.option.enable_auto_exposure, 1)
@@ -191,8 +201,8 @@ def live(pipes, sensors, out_dir):
             if s.get_option(rs.option.enable_auto_exposure) > 0:  # adjusting means manual
                 s.set_option(rs.option.enable_auto_exposure, 0)
             if k in (ord("e"), ord("E")):
-                nudge(s, rs.option.exposure, s.get_option(rs.option.exposure) * (0.85 if k == ord("e") else 1.18))
-                if s.get_option(rs.option.exposure) > 10000 / FPS:
+                nudge_exposure(s, get_exposure(s) * (0.85 if k == ord("e") else 1.18))
+                if get_exposure(s) > 10000 / FPS:
                     print(f"note: exposure above {10000 / FPS:.0f} can't keep {FPS} fps")
             else:
                 nudge(s, rs.option.gain, s.get_option(rs.option.gain) + (-8 if k == ord("g") else 8))
@@ -229,11 +239,11 @@ def sweep(pipes, sensors, out_dir, exposures, gain):
         nudge(s, rs.option.gain, g)
         tiles = []
         for e in exposures:
-            nudge(s, rs.option.exposure, e)
+            nudge_exposure(s, e)
             for _ in range(15):  # let the new exposure reach the frames
                 img, _ = grab(pipes[name])
             st = region_stats(img, default_box(name))
-            rows.append((name, s.get_option(rs.option.exposure), s.get_option(rs.option.gain), st))
+            rows.append((name, get_exposure(s), s.get_option(rs.option.gain), st))
             bgr = cv2.cvtColor(cv2.resize(img, (320, 240)), cv2.COLOR_RGB2BGR)
             bgr[cv2.resize(img, (320, 240)).max(axis=2) >= CLIP] = (0, 0, 255)
             cv2.putText(bgr, f"{name} exp {e:.0f} gain {g:.0f}", (5, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 255), 1)
@@ -262,7 +272,9 @@ def main():
     args = parser.parse_args()
     args.out_dir.mkdir(parents=True, exist_ok=True)
 
-    names = NAMES if args.camera == "both" else [args.camera]
+    names = [n for n in NAMES if SERIALS[n] is not None] if args.camera == "both" else [args.camera]
+    if not names:
+        raise SystemExit("No camera set in src/real/serials.py")
     connected = {d.get_info(rs.camera_info.serial_number) for d in rs.context().devices}
     missing = [f"{n} ({SERIALS[n]})" for n in names if SERIALS[n] not in connected]
     if missing:
@@ -273,7 +285,7 @@ def main():
         for name in names:
             pipes[name] = start(SERIALS[name])
             apply_color_settings(pipes[name], COLOR_SETTINGS[name], name)
-            sensors[name] = pipes[name].get_active_profile().get_device().first_color_sensor()
+            sensors[name] = get_color_sensor(pipes[name])
             time.sleep(1.0)
         if args.sweep:
             sweep(pipes, sensors, args.out_dir, args.exposures, args.gain)

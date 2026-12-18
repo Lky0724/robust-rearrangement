@@ -402,6 +402,8 @@ def main():
     rng = np.random.default_rng(args.seed)
 
     # Robot
+    if FRONT_CAMERA_SERIAL is None or WRIST_CAMERA_SERIAL is None:
+        raise SystemExit("The policy needs both cameras: set both serials in src/real/serials.py")
     robot = DiffIKWrapper(robot_home=None, Kq=None, Kqd=None, ip_address=args.server_ip)
     gripper = GripperInterface(ip_address=args.server_ip)
     gripper.goto(GRIPPER_OPEN_WIDTH, 0.05, 0.1, blocking=False)

@@ -11,8 +11,10 @@ applies the same ones:
 
     python -m src.real.tune_camera_exposure          # polymetis-local env, cameras plugged in
 
-None keeps the camera's automatic control for that setting. exposure is in the sensor's
-units (100 us for the D435 color sensor, so 330 = 33 ms, the longest that keeps 30 fps).
+None keeps the camera's automatic control for that setting. exposure is in units of 100 us for
+every camera, so 330 = 33 ms, the longest that keeps 30 fps. That is the D435 color sensor's own
+unit; the D405 counts in us, and get_exposure()/set_exposure() convert. gain is in the sensor's
+own units, which aren't comparable between the two models.
 Options stay on the camera until it is power-cycled, so apply_color_settings() always sets
 every option explicitly, auto included.
 """
@@ -32,6 +34,33 @@ def _set(sensor, option, value):
     sensor.set_option(option, float(value))
 
 
+def get_color_sensor(pipe):
+    """The sensor with the color controls of a started pipeline.
+
+    The D405 has no separate color sensor: its color image comes from the stereo module.
+    """
+    device = pipe.get_active_profile().get_device()
+    try:
+        return device.first_color_sensor()
+    except RuntimeError:
+        return device.first_depth_sensor()
+
+
+def exposure_scale(sensor) -> int:
+    """Sensor exposure units per 100 us: 1 for a color sensor (D435), 100 for a stereo module (D405)."""
+    return 100 if sensor.is_depth_sensor() else 1
+
+
+def get_exposure(sensor) -> float:
+    """Exposure in units of 100 us, on any camera."""
+    return sensor.get_option(rs.option.exposure) / exposure_scale(sensor)
+
+
+def set_exposure(sensor, value):
+    """Set the exposure in units of 100 us, on any camera."""
+    _set(sensor, rs.option.exposure, value * exposure_scale(sensor))
+
+
 def apply_color_settings(pipe, settings: dict, name: str = "") -> dict:
     """Apply exposure/gain/white balance to a started pipeline's color sensor.
 
@@ -39,11 +68,11 @@ def apply_color_settings(pipe, settings: dict, name: str = "") -> dict:
     exposure None: auto exposure. white_balance None: auto white balance.
     Returns the values read back from the camera, for logging in the episode metadata.
     """
-    sensor = pipe.get_active_profile().get_device().first_color_sensor()
+    sensor = get_color_sensor(pipe)
 
     if settings.get("exposure") is not None:
         sensor.set_option(rs.option.enable_auto_exposure, 0)
-        _set(sensor, rs.option.exposure, settings["exposure"])
+        set_exposure(sensor, settings["exposure"])
         gain = settings.get("gain")
         _set(sensor, rs.option.gain, gain if gain is not None else sensor.get_option_range(rs.option.gain).default)
     else:
@@ -57,7 +86,7 @@ def apply_color_settings(pipe, settings: dict, name: str = "") -> dict:
 
     applied = dict(
         auto_exposure=bool(sensor.get_option(rs.option.enable_auto_exposure)),
-        exposure=sensor.get_option(rs.option.exposure),
+        exposure=get_exposure(sensor),
         gain=sensor.get_option(rs.option.gain),
         auto_white_balance=bool(sensor.get_option(rs.option.enable_auto_white_balance)),
         white_balance=sensor.get_option(rs.option.white_balance),

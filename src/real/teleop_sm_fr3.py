@@ -6,6 +6,7 @@ Changes from teleop_sm.py, see docs/4_FR3_ORIGINAL_CODE_TELEOP_TEST.md §8:
 - Polymetis server address is an option (--server_ip, default localhost), not the authors' IP.
 - DiffIKWrapper is built with the arguments the rdt lars-dev constructor requires.
 - --no_cameras: no RealSense cameras; black 640x480 placeholder images are saved instead.
+- A camera set to None in serials.py is skipped and gets the same black images (one, both or none).
 - --no_gripper: no gripper server; a stand-in gripper reports the commanded width.
 - The ` key (CollectEnum.SKILL) marks the insertion start: the next recorded step gets 1
   in the pickle's `skills`, every other step 0. segment_demos.py cuts phases at the first mark.
@@ -20,6 +21,10 @@ Changes from teleop_sm.py, see docs/4_FR3_ORIGINAL_CODE_TELEOP_TEST.md §8:
 - Camera exposure, gain and white balance come from src/real/camera_settings.py (fixed values
   instead of auto exposure, which clips the white parts); the applied values are saved in each
   episode's metadata["camera_settings"].
+- --no_home: skip the startup move and start from wherever the arm is.
+- --home_pose robotiq: a higher home for the Robotiq gripper, 244 mm past the flange. The default
+  (hand) is the original pose, for the Franka Hand (103 mm); it puts the Robotiq's tip only
+  about 7 cm above the base.
 """
 
 from pathlib import Path
@@ -74,6 +79,15 @@ parser.add_argument("--twist_deadzone", type=float, default=0.3)
 parser.add_argument("--max_twist_speed", type=float, default=0.8)
 # Joint target interpolation rate within each 10 Hz step, e.g. 50 (0 = off: one jump per step)
 parser.add_argument("--interp_hz", type=float, default=0.0)
+
+# Joint home poses (rad). Both put the tool tip at about the same point, 21 cm above the base.
+HOME_POSES = {
+    "hand": [-0.0931, 0.0382, 0.1488, -2.3811, -0.0090, 2.4947, 0.1204],  # Franka Hand, 103 mm
+    "robotiq": [-0.0850, -0.1912, 0.1344, -2.2462, 0.0310, 2.1324, 0.0905],  # Robotiq, 244 mm
+}
+home_group = parser.add_mutually_exclusive_group()
+home_group.add_argument("--no_home", action="store_true")  # start from the current pose
+home_group.add_argument("--home_pose", choices=list(HOME_POSES), default="hand")
 
 args = parser.parse_args()
 
@@ -541,7 +555,7 @@ class ObsActHelper:
         return action_struct
 
     def get_rgbd_rs(self, pipe) -> dict:
-        if pipe is None:  # --no_cameras: black images in the same format as the D435s
+        if pipe is None:  # camera not used: black images in the same format as the D435s
             return dict(
                 rgb=np.zeros((480, 640, 3), dtype=np.uint8),
                 depth=np.zeros((480, 640), dtype=np.uint16),
@@ -641,13 +655,15 @@ def main():
     # manual home
     gripper.goto(0.065, 0.05, 0.1, blocking=False)
     # robot_home = torch.Tensor([-0.1363, -0.0406, -0.0460, -2.1322, 0.0191, 2.0759, 0.5])
-    robot_home = torch.Tensor(
-        [-0.0931, 0.0382, 0.1488, -2.3811, -0.0090, 2.4947, 0.1204]
-    )
-    home_noise = (2 * torch.rand(7) - 1) * np.deg2rad(5)
-    robot_home = robot_home + home_noise
+    if args.no_home:
+        print("--no_home: no startup move, starting from the current pose")
+    else:
+        robot_home = torch.Tensor(HOME_POSES[args.home_pose])
+        home_noise = (2 * torch.rand(7) - 1) * np.deg2rad(5)
+        robot_home = robot_home + home_noise
 
-    robot.move_to_joint_positions(robot_home)
+        print(f"Moving to the '{args.home_pose}' home pose")
+        robot.move_to_joint_positions(robot_home)
 
     # sm_dpos_scalar = np.array([1.5] * 3)
     # sm_drot_scalar = np.array([2.25] * 3)
@@ -689,22 +705,23 @@ def main():
 
         ctx = rs.context()  # Create librealsense context for managing devices
 
-        print(
-            f"Enabling devices with serial numbers: {FRONT_CAMERA_SERIAL} (front) and {WRIST_CAMERA_SERIAL} (wrist)"
-        )
-        front_image_pipeline = enable_single_realsense(
-            FRONT_CAMERA_SERIAL, ctx, resolution_width, resolution_height, frame_rate
-        )
-        time.sleep(1.0)
-        wrist_image_pipeline = enable_single_realsense(
-            WRIST_CAMERA_SERIAL, ctx, resolution_width, resolution_height, frame_rate
-        )
-        # Fixed exposure/white balance from camera_settings.py (None there = auto)
-        camera_settings = dict(
-            front=apply_color_settings(front_image_pipeline, COLOR_SETTINGS["front"], "front"),
-            wrist=apply_color_settings(wrist_image_pipeline, COLOR_SETTINGS["wrist"], "wrist"),
-        )
-        time.sleep(1.0)
+        def open_camera(serial, name):
+            """Start a camera and apply its fixed exposure/white balance from camera_settings.py
+            (None there = auto). Serial None: not used, black images instead."""
+            if serial is None:
+                print(f"{name} camera: None in serials.py, saving black placeholder images")
+                return None, None
+            print(f"{name} camera: opening {serial}")
+            pipe = enable_single_realsense(
+                serial, ctx, resolution_width, resolution_height, frame_rate
+            )
+            applied = apply_color_settings(pipe, COLOR_SETTINGS[name], name)
+            time.sleep(1.0)
+            return pipe, applied
+
+        front_image_pipeline, front_settings = open_camera(FRONT_CAMERA_SERIAL, "front")
+        wrist_image_pipeline, wrist_settings = open_camera(WRIST_CAMERA_SERIAL, "wrist")
+        camera_settings = dict(front=front_settings, wrist=wrist_settings)
 
     # Setup data saving
     demo_save_dir = Path(args.save_dir)
@@ -727,7 +744,7 @@ def main():
         sm_drot_scalar=sm_drot_scalar,
         Kq=Kq_new.cpu().numpy(),
         Kqd=Kqd_new.cpu().numpy(),
-        camera_settings=camera_settings,  # values read back from the cameras; None without cameras
+        camera_settings=camera_settings,  # values read back from the cameras; None for a camera not used
     )
     episode_data["metadata"] = metadata
 

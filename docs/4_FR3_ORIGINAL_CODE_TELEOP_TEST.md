@@ -74,14 +74,14 @@ Each step takes 0.1 s:
 
 | # | What happens | Code |
 |---|---|---|
-| 1 | Read both cameras, the tip pose and the gripper width | [`get_observation`](../src/real/teleop_sm_fr3.py#L579) |
-| 2 | Read the SpaceMouse: six values from −1 to 1. Small values count as 0 (deadzone), and while you twist the cap, small inputs on the other axes are ignored too | rdt [`get_motion_state_transformed`](../../fr3_test/improbable_rdt/src/rdt/spacemouse/spacemouse_shared_memory.py#L90), then [`apply_twist_deadzone`](../src/real/teleop_sm_fr3.py#L167) |
-| 3 | Scale them by the speed options and divide by the 10 Hz rate. This gives the move for this step. The keyboard keys `u`/`o` replace its rotation | [`get_action`](../src/real/teleop_sm_fr3.py#L438) |
-| 4 | New tip target = reference pose + this move. The reference is the tip pose read right after the previous command | [`get_action`, target](../src/real/teleop_sm_fr3.py#L513) |
-| 5 | Convert the tip target to a flange target | [`convert_tip2wrist`](../src/real/teleop_sm_fr3.py#L109) |
-| 6 | Differential IK: `q* = q + J⁺ · (pose error)`, computed once per step | [call in `main`](../src/real/teleop_sm_fr3.py#L858), rdt [`update_desired_ee_pose`](../../fr3_test/improbable_rdt/src/rdt/polymetis_robot_utils/interfaces/diffik.py#L167) |
+| 1 | Read both cameras, the tip pose and the gripper width | [`get_observation`](../src/real/teleop_sm_fr3.py#L593) |
+| 2 | Read the SpaceMouse: six values from −1 to 1. Small values count as 0 (deadzone), and while you twist the cap, small inputs on the other axes are ignored too | rdt [`get_motion_state_transformed`](../../fr3_test/improbable_rdt/src/rdt/spacemouse/spacemouse_shared_memory.py#L90), then [`apply_twist_deadzone`](../src/real/teleop_sm_fr3.py#L181) |
+| 3 | Scale them by the speed options and divide by the 10 Hz rate. This gives the move for this step. The keyboard keys `u`/`o` replace its rotation | [`get_action`](../src/real/teleop_sm_fr3.py#L452) |
+| 4 | New tip target = reference pose + this move. The reference is the tip pose read right after the previous command | [`get_action`, target](../src/real/teleop_sm_fr3.py#L527) |
+| 5 | Convert the tip target to a flange target | [`convert_tip2wrist`](../src/real/teleop_sm_fr3.py#L123) |
+| 6 | Differential IK: `q* = q + J⁺ · (pose error)`, computed once per step | [call in `main`](../src/real/teleop_sm_fr3.py#L875), rdt [`update_desired_ee_pose`](../../fr3_test/improbable_rdt/src/rdt/polymetis_robot_utils/interfaces/diffik.py#L167) |
 | 7 | Send `q*` to the server | Polymetis [`update_desired_joint_positions`](../../fr3_test/fairo/polymetis/polymetis/python/polymetis/robot_interface.py#L674) |
-| 8 | Record the step if you gave any input, then read the tip pose again as the next reference | [recording](../src/real/teleop_sm_fr3.py#L868), [next reference](../src/real/teleop_sm_fr3.py#L881) |
+| 8 | Record the step if you gave any input, then read the tip pose again as the next reference | [recording](../src/real/teleop_sm_fr3.py#L885), [next reference](../src/real/teleop_sm_fr3.py#L898) |
 
 **Example:** with `--max_pos_speed 0.25`, pushing the cap fully to one side asks for 0.25 / 10 × 1.8 = 4.5 cm in one step (1.8 is a fixed scale in the script). The arm covers only about a third of that before the next step, because the impedance control lags. So the real speed is roughly a third of the commanded one, and the motion feels slightly pulsed at 10 Hz.
 
@@ -100,7 +100,7 @@ Each step takes 0.1 s:
 τ = Kp · (q* − q) − Kd · q̇ + Coriolis compensation
 Kp = Kq + JᵀKxJ        Kd = Kqd + JᵀKxdJ
 ```
-`Kq` and `Kqd` are set in [teleop_sm_fr3.py](../src/real/teleop_sm_fr3.py#L669), `Kx` and `Kxd` in Polymetis' [franka_hardware.yaml](../../fr3_test/fairo/polymetis/polymetis/conf/robot_client/franka_hardware.yaml#L12). The FR3 compensates gravity itself.
+`Kq` and `Kqd` are set in [teleop_sm_fr3.py](../src/real/teleop_sm_fr3.py#L685), `Kx` and `Kxd` in Polymetis' [franka_hardware.yaml](../../fr3_test/fairo/polymetis/polymetis/conf/robot_client/franka_hardware.yaml#L12). The FR3 compensates gravity itself.
 
 This loop is why timing matters so much in this document (§0.3, §1.4–1.6, §12.2): if too many of these 1 ms commands arrive late, the robot stops.
 
@@ -110,7 +110,7 @@ This loop is why timing matters so much in this document (§0.3, §1.4–1.6, §
 SpaceMouse button ──► teleop_sm_fr3.py ──► gripper server (terminal 2, port 50052)
                                               ──► franka_hand_client ──► Franka Hand
 ```
-Each press toggles between closing (70 N) and opening to 6.5 cm ([`execute_gripper_action`](../src/real/teleop_sm_fr3.py#L769), then Polymetis' [`applyGripperCommand`](../../fr3_test/fairo/polymetis/polymetis/src/clients/franka_panda_client/franka_hand_client.cpp#L53)). The fingers start moving about 0.8 s after the press (measured 2026-11-24; the cause isn't confirmed).
+Each press toggles between closing (70 N) and opening to 6.5 cm ([`execute_gripper_action`](../src/real/teleop_sm_fr3.py#L786), then Polymetis' [`applyGripperCommand`](../../fr3_test/fairo/polymetis/polymetis/src/clients/franka_panda_client/franka_hand_client.cpp#L53)). The fingers start moving about 0.8 s after the press (measured 2026-11-24; the cause isn't confirmed).
 
 #### What gets recorded
 
@@ -118,7 +118,7 @@ Each press toggles between closing (70 N) and opening to 6.5 cm ([`execute_gripp
 |---|---|
 | **When** | Only steps with SpaceMouse or keyboard input, plus about 1.5 s after each gripper toggle. Pausing to think adds nothing to the demo |
 | **Per step** | Both images, the tip pose and velocity, the gripper width, and the action. The action is the move from step 3 plus the gripper command, not the joint targets or torques |
-| **Saved to** | `<save_dir>/<timestamp>.pkl`, only when you press `t` ([code](../src/real/teleop_sm_fr3.py#L945)). Pressing `n` discards the demo |
+| **Saved to** | `<save_dir>/<timestamp>.pkl`, only when you press `t` ([code](../src/real/teleop_sm_fr3.py#L962)). Pressing `n` discards the demo |
 
 A trained policy uses the same path: [minimal_fr3.py](../src/real/minimal_fr3.py#L571) takes the tip target from the policy instead of steps 2–4, limits its rotation per step, and continues from step 5.
 
@@ -865,6 +865,9 @@ git diff src/real/teleop_sm.py
 | `--twist_deadzone` option, default `0.5` | Keeps the leg vertical while screwing. While you twist the SpaceMouse cap (rotation about z), the other five axes are ignored unless pushed past this value (SpaceMouse values run from -1 to 1). Twisting counts once the twist reaches the value or is the strongest input, so a slight accidental twist during a normal move changes nothing. `0` turns it off |
 | `--max_twist_speed` option, default = `--max_rot_speed` | Speed of the twist (rotation about z, for screwing) on its own; tilts keep `--max_rot_speed`. Same units as `--max_rot_speed`: at full deflection the **command** turns at value × 4 rad/s (the SpaceMouse rotation scalar), e.g. 0.6 → 138°/s. **The arm follows only about 30% of it** (measured on 2026-11-24: 2–4° per step for 7–14° commanded, the same ratio in free space, while screwing, and in the authors' data), because the target is re-anchored to the measured pose every step and joint 7 has the softest gains (Kq 40, Kqd 8). So the real twist rate is about 0.3 × the command and grows linearly with the value; the authors' 0.7 gave about 58°/s while screwing. The script prints both rates at startup and warns when a full twist asks joint 7 for more than 10 Nm (FR3 limit 12 Nm; 0.7 gives about 11 Nm) |
 | `--interp_hz` option, default `0` (off) | Smooths the stop-and-go motion. Without it, each 10 Hz step sends one joint target and the 1 kHz impedance controller jumps toward it, so the arm speeds up and slows down 10 times per second, more visibly at higher speeds. With e.g. `--interp_hz 50`, the same joint target (rdt's diff-IK, computed once per step) is reached through a ramp of sub-targets over the first 70% of the step, sent while the loop would otherwise sleep. Decisions and recording stay at 10 Hz and the recorded data format is unchanged, but the arm moves differently for the same input: use the same setting for every D_real demo and in deployment (`minimal.py` doesn't have it yet). The end-of-run summary adds the sub-targets per step, send time and the share of ramps that finished. Tested offline with a stand-in robot only. **Not used for D_real for now:** without it, the real arm covers about 0.3 of each step's command, close to the sim rollouts that make D_synth (about 0.26 for position and 0.39 for rotation, measured on one rollout on 2026-11-25), and interpolation would change that ratio |
+| One, two or no cameras | [serials.py](../src/real/serials.py) decides: a camera set to `None` isn't opened, and black images are saved in its place, so the episode format doesn't change. `--no_cameras` still skips both. The episode's `metadata["camera_settings"]` is `None` for a camera that wasn't used. A policy trained on such episodes gets no information from that view, so don't mix them with two-camera demos |
+| `--no_home` option | Skips the startup move: teleop starts from wherever the arm is and holds that pose. Guide the arm to a safe, high pose first. Can't be combined with `--home_pose` |
+| `--home_pose` option, default `hand` | Which home pose the arm drives to at startup, with the same ±5° noise. `hand` is the original pose, for the Franka Hand (103 mm past the flange). `robotiq` is for the Robotiq gripper, which reaches 244 mm past the flange: its tip ends at the same point as the hand's, about 21 cm above the base (13 cm at worst with the noise). With `hand`, the Robotiq's tip ends only about 7 cm above the base, and on 2026-12-18 the arm stopped twice with `cartesian_reflex` during this move |
 | `--show_cameras` option | Opens a live window with the wrist and front cameras side by side (details below). Off by default |
 | Loop timing | At the end of every run, prints the time each 10 Hz step took and how many steps started late (details below) |
 
@@ -913,6 +916,8 @@ No parts on the table yet. Keep the enabling device in hand the whole time.
 Before the first run, read [FR3_POLYMETIS_SAFETY_REVIEW.md](FR3_POLYMETIS_SAFETY_REVIEW.md): it lists what can make the robot move faster or less expectedly than you'd assume (automatic restart after a stop, global keyboard, real speeds, diff-IK near singularities and limits, collision thresholds) and the planned fixes.
 
 ⚠️ **As soon as the script starts, the arm drives to the home pose** (gripper pointing down, in front of the base, with up to ±5° of random noise per joint). Make sure that path is clear before starting it.
+
+With `teleop_sm_fr3.py`, add `--home_pose robotiq` if the Robotiq gripper is mounted, or `--no_home` to skip the move (§8.2). The default home pose is too low for it.
 
 ### 9.1 Start everything
 
@@ -1119,6 +1124,8 @@ WRIST_CAMERA_SERIAL = "<serial of the wrist camera>"
 ```
 Swapping them silently breaks the data, so double-check against the images.
 
+**Using a RealSense D405 as the wrist camera:** put its serial in `WRIST_CAMERA_SERIAL`. `camera_settings.py` handles its two differences from the D435: its color controls sit on the stereo module, and it counts exposure in µs instead of 100 µs. Write exposures in units of 100 µs for both cameras (30 = 3 ms). Gain isn't comparable between the models, so tune it again with `python -m src.real.tune_camera_exposure --camera wrist`. The D405 also has a wider view (fx about 436 at 640×480, against 607 on the D435 wrist camera), so its images don't match demos or renders made for the D435.
+
 **✅ Go/no-go 10:** both cameras show up on USB 3, and `serials.py` has the right serial for each.
 
 ### 11.5 Teleop with cameras
@@ -1131,7 +1138,7 @@ cd ~/ResiP
 python -m src.real.teleop_sm -p 6000 --furniture one_leg --save_dir scratch/fr3_teleop_test \
        --max_pos_speed 0.15 --max_rot_speed 0.4
 ```
-With `teleop_sm_fr3.py`: the same command with `src.real.teleop_sm_fr3`, keeping `--no_gripper` if there's still no gripper mounted.
+With `teleop_sm_fr3.py`: the same command with `src.real.teleop_sm_fr3`, keeping `--no_gripper` if there's still no gripper mounted. To use only one camera, set the other one's serial to `None` in `serials.py`.
 
 What changes compared with §9: after the arm reaches home, it prints `Enabling devices with serial numbers: ... (front) and ... (wrist)` and waits about 2 s for the cameras before `Start collecting!`.
 
@@ -1257,10 +1264,11 @@ P=$DATA_DIR_RAW/raw/diffik/real/one_leg/teleop/med/success/<timestamp>.pkl
 
 python scripts/visualize_data.py info  $P             # length, NaNs, gap between commanded and actual position
 python scripts/visualize_data.py video $P --fps 10    # wrist | front side by side, in real time
+python scripts/visualize_data.py plot  $P             # EE position against the commanded target, gripper width and command
 ```
-- **Output:** `viz/<timestamp>/<timestamp>_ep000.mp4`. Each frame shows the step number, the gripper command and the gripper width. Use the step numbers to find a missed insertion mark for a `--marks` CSV (4_REAL_ROBOT_FR3_GUIDE.md §6).
+- **Output:** in `viz/<timestamp>/`: `<timestamp>_ep000.mp4` from `video`, `<timestamp>_ep000_timeseries.png` and `<timestamp>_overview.png` from `plot`. Each video frame shows the step number, the gripper command and the gripper width. Use the step numbers to find a missed insertion mark for a `--marks` CSV (4_REAL_ROBOT_FR3_GUIDE.md §6).
 - **Several episodes:** set `P` to the `success/` folder and pick episodes by their position in sorted file-name order, e.g. `--episodes 0 3 5`. Each pickle loads fully into memory, so add `--max-files N` on large folders.
-- **More options:** `plot` draws the EE path against the commanded target and the gripper width. All options are in [DATA_GUIDE.md](DATA_GUIDE.md) §9.2.
+- **More options:** all options are in [DATA_GUIDE.md](DATA_GUIDE.md) §9.2.
 
 Tested on 2026-11-23 on a 1152-step demo: `info` reported no problems, and `video` took about 30 s.
 

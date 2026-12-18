@@ -121,7 +121,7 @@ python -m src.real.teleop_sm_fr3 -p 6000 --furniture one_leg \
   --save_dir data/raw/diffik/real/one_leg/teleop/med/success --show_cameras
 ```
 
-- ⚠️ **The arm moves to its home pose as soon as T4 starts.** Keep the stop button in reach.
+- ⚠️ **The arm moves to its home pose as soon as T4 starts.** Keep the stop button in reach. The default pose is for the Franka Hand: with the Robotiq gripper, add `--home_pose robotiq`, or `--no_home` to skip the move.
 - **Keys:**
   - `t` saves the demo and `n` discards it.
   - Press `` ` `` once when the leg is about 5 cm above the hole. This marks where the insertion starts and is only needed if you later want to cut demos (§2.4).
