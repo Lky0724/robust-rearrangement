@@ -24,16 +24,16 @@ Each cell counts rollouts that completed that stage. Counts are cumulative: once
 
 | Rollouts | Corner | Grasp | Insert | Screw | Complete |
 |---|:-:|:-:|:-:|:-:|:-:|
-| 2026-12-10, fixture fixed (21) | 19/21 | 14/21 | 8/21 | 6/21 | 6/21 |
-| 2026-12-10 without robot_error (20) | 19/20 | 14/20 | 8/20 | 6/20 | 6/20 |
+| 2026-12-10, fixture fixed (21) | 19/21 | 15/21 | 8/21 | 6/21 | 6/21 |
+| 2026-12-10 without robot_error (20) | 19/20 | 15/20 | 8/20 | 6/20 | 6/20 |
 | 2026-12-11, fixture moved (10) | 9/10 | 6/10 | 1/10 | 1/10 | 1/10 |
-| All (31) | 28/31 | 20/31 | 9/31 | 7/31 | 7/31 |
+| All (31) | 28/31 | 21/31 | 9/31 | 7/31 | 7/31 |
 
 Failures per stage:
 
 | Failed at | Corner | Grasp | Insert | Screw | robot_error |
 |---|:-:|:-:|:-:|:-:|:-:|
-| 2026-12-10 | 2 | 5 | 6 | 1 | 1 |
+| 2026-12-10 | 2 | 4 | 7 | 1 | 1 |
 | 2026-12-11 | 1 | 3 | 5 | 0 | 0 |
 
 **one_leg_insert_screw, checkpoint 3749** (no Corner or Grasp stage: the leg starts in the hand)
@@ -49,7 +49,7 @@ Failures per stage:
 All 21 failures are insertion failures (one of them ended as robot_error; its video is labelled insert).
 
 **Insertion is the bottleneck for both policies**, and moving the fixture makes it worse:
-- one_leg: of the rollouts that grasped the leg, 8 of 14 inserted it with the fixture fixed, but only 1 of 6 after it was moved.
+- one_leg: of the rollouts that grasped the leg, 8 of 15 inserted it with the fixture fixed, but only 1 of 6 after it was moved.
 - one_leg_insert_screw: 9 of 22 rollouts succeeded with the fixture in place, but none of the 8 after it was moved.
 
 ## Per-rollout log
@@ -69,7 +69,7 @@ All 21 failures are insertion failures (one of them ended as robot_error; its vi
 | 17:08:44 | ✅ success | 656 (66 s) | 3 twists |
 | 17:11:10 | ❌ grasp | 609 (61 s) | Empty grasp on the leg, but still lifted, moved over the hole and twisted nothing |
 | 17:12:14 | ❌ corner | 377 (38 s) | Never closed the gripper; wandered around the tabletop |
-| 17:15:32 | ❌ grasp | 1506 (151 s) | Grasped the leg (2.9 cm) and released it over the hole. Then 7 empty grasps over the hole, went back to where the leg had been, grasped nothing and twisted nothing again |
+| 17:15:32 | ❌ insert | 1506 (151 s) | Grasped the leg (2.9 cm) and released it over the hole at 7.9 cm, (63.7, 14.0) cm, as low as in the successful rollouts, but the leg did not go into the hole. Then 7 empty grasps over the hole, went back to where the leg had been, grasped nothing and twisted nothing again |
 | 17:16:52 | ❌ grasp | 310 (31 s) | Partial grasp (1.8 cm; normally about 3 cm); released over the hole at 10.6 cm |
 | 17:18:23 | ❌ grasp | 547 (55 s) | First grasp empty; second grasp got the leg (2.9 cm) and brought it to the hole. Went back for one twist; the leg ended up standing next to the hole, not in it |
 | 17:20:43 | ❌ corner | 949 (95 s) | All 6 grasps on the tabletop were empty; the tabletop never reached the corner |
@@ -144,6 +144,7 @@ All 21 failures are insertion failures (one of them ended as robot_error; its vi
   - one_leg: 9.5–11.0 cm on 2026-12-11; 10–11 cm on 2026-12-10 (17:05:38, 17:16:52, 17:28:44, 17:38:15, 18:02:00).
   - one_leg_insert_screw: 8.8–11.1 cm.
   - Successful rollouts released at 7.1–8.4 cm for one_leg and 7.2–9.4 cm for one_leg_insert_screw.
+  - Height alone does not decide it: 17:15:32 released at 7.9 cm, within the range of the successful rollouts, and still failed.
 - **Moving the fixture breaks insertion.** For one_leg_insert_screw, the holes of all successful rollouts were within x 61.6–64.5 cm, y 12.1–14.0 cm (estimated from where the gripper re-grasped the leg to twist it). The offline tests in doc 5d show:
   - the wrist image sets the coarse target, but corrects little in the last centimetre;
   - the policy is also pulled about 30% toward a fixed robot-frame position.
