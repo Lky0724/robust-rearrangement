@@ -20,26 +20,120 @@ Each phase ends in a **✅ go / no-go check**. Don't start a phase until the pre
 
 ## 0. Overview
 
-### 0.1 What has to work, and where it can break
+### 0.1 How teleop works, and where it can break
+
+This follows one hand movement from the SpaceMouse to the motors, using the current script [teleop_sm_fr3.py](../src/real/teleop_sm_fr3.py) (§8.2). The authors' original [teleop_sm.py](../src/real/teleop_sm.py) sends commands along the same path. If you only want to run a session, the commands are in §12.1.
+
+**In short:** you move the gripper with a SpaceMouse. Ten times per second, the script turns your input into a target pose for the fingertips, and then into target angles for the seven joints. A second, much faster loop (1000 times per second) computes the motor torques that pull the joints toward those angles. While you move, the script also records camera images, robot state and your commands. One run of the script records one demo.
+
+#### The path of a command
 
 ```
-SpaceMouse ─► rdt Spacemouse ─┐
-keyboard   ─► rdt Keyboard ───┤
-                              ▼
-               src/real/teleop_sm.py ──── 2× D435 via rdt.image.factory (rgb8, 640×480, 30 fps)
-                              │             (stage 1: --no_cameras → black placeholder images)
-                              │  convert_tip2wrist → DiffIKWrapper.update_desired_ee_pose(T)
-                              │     (rdt: q* = q + J⁺·e, computed ONCE per 10 Hz command, client side)
-                              │  → RobotInterface.update_desired_joint_positions(q*)
-                              │ gRPC (localhost:50051 arm, :50052 gripper)
-                              ▼
-               Polymetis server: launch_robot.py / launch_gripper.py
-                 joint impedance @ 1 kHz (Kq, Kqd from teleop_sm.py)
-                              │ libfranka  ◄── ⚠ must be a version your FR3 accepts (≥ 0.10)
-                              │            ◄── ⚠ refuses to run without an RT kernel unless patched (§0.3)
-                              ▼
-               FR3 + Franka Hand (FCI)
+ your hand                                  2 × RealSense D435 (640×480)
+    │                                         │
+ SpaceMouse ──► spacenavd ──► rdt reader      │  (--no_cameras: black
+    │           (service)     (process)       │   placeholder images)
+    ▼                                         ▼
+┌─ 10 Hz ─ teleop_sm_fr3.py (terminal 4) ───────────────────────┐
+│  SpaceMouse input (6 numbers)                                 │
+│    → fingertip target pose                                    │
+│    → flange target pose                                       │
+│    → joint targets q* (7 angles), by differential IK          │
+│  also: records the step                                       │
+└───────────────────────────────────────────────────────────────┘
+    │ gRPC, port 50051: "the joint target is now q*"
+    ▼
+ run_server (terminal 1) keeps the latest q*   ◄── where the two loops meet
+    ▲ │
+    │ │ gRPC, every 1 ms: joint angles and speeds up, torques down
+    │ ▼
+┌─ 1 kHz ─ franka_panda_client (terminal 1) ────────────────────┐
+│  torques from the server → + safety torques → clamp           │
+└───────────────────────────────────────────────────────────────┘
+    │ libfranka, over the Ethernet cable
+    │     ◄── ⚠ must be a version your FR3 accepts (≥ 0.10)
+    │     ◄── ⚠ refuses to run without an RT kernel unless patched (§0.3)
+    ▼
+ FR3 motors
 ```
+
+The two loops share only `q*` (called `joint_pos_desired` in the code). If the script is slow or stops sending, the fast loop keeps pulling toward the last `q*` and the arm holds there.
+
+| Word | Meaning |
+|---|---|
+| Fingertip (tip) pose | Position and orientation of the point between the fingertips. You control this, and it is what gets recorded |
+| Flange (wrist) pose | The same for the end of the arm, where the hand is mounted: 10.34 cm behind the tip and turned by 45°. Polymetis works with this one |
+| Differential IK | Converts a small change of the flange pose into small changes of the seven joint angles |
+| Joint impedance | The arm behaves as if springs and dampers pulled each joint toward its target. It is compliant, so it lags behind the target |
+| Polymetis | The robot software: `run_server` and `franka_panda_client` for the arm, and a similar pair for the gripper |
+| `rdt` | The authors' tools: SpaceMouse and keyboard readers, camera setup, differential IK |
+
+#### The 10 Hz loop: from your hand to joint targets
+
+Each step takes 0.1 s:
+
+| # | What happens | Code |
+|---|---|---|
+| 1 | Read both cameras, the tip pose and the gripper width | [`get_observation`](../src/real/teleop_sm_fr3.py#L579) |
+| 2 | Read the SpaceMouse: six values from −1 to 1. Small values count as 0 (deadzone), and while you twist the cap, small inputs on the other axes are ignored too | rdt [`get_motion_state_transformed`](../../fr3_test/improbable_rdt/src/rdt/spacemouse/spacemouse_shared_memory.py#L90), then [`apply_twist_deadzone`](../src/real/teleop_sm_fr3.py#L167) |
+| 3 | Scale them by the speed options and divide by the 10 Hz rate. This gives the move for this step. The keyboard keys `u`/`o` replace its rotation | [`get_action`](../src/real/teleop_sm_fr3.py#L438) |
+| 4 | New tip target = reference pose + this move. The reference is the tip pose read right after the previous command | [`get_action`, target](../src/real/teleop_sm_fr3.py#L513) |
+| 5 | Convert the tip target to a flange target | [`convert_tip2wrist`](../src/real/teleop_sm_fr3.py#L109) |
+| 6 | Differential IK: `q* = q + J⁺ · (pose error)`, computed once per step | [call in `main`](../src/real/teleop_sm_fr3.py#L858), rdt [`update_desired_ee_pose`](../../fr3_test/improbable_rdt/src/rdt/polymetis_robot_utils/interfaces/diffik.py#L167) |
+| 7 | Send `q*` to the server | Polymetis [`update_desired_joint_positions`](../../fr3_test/fairo/polymetis/polymetis/python/polymetis/robot_interface.py#L674) |
+| 8 | Record the step if you gave any input, then read the tip pose again as the next reference | [recording](../src/real/teleop_sm_fr3.py#L868), [next reference](../src/real/teleop_sm_fr3.py#L881) |
+
+**Example:** with `--max_pos_speed 0.25`, pushing the cap fully to one side asks for 0.25 / 10 × 1.8 = 4.5 cm in one step (1.8 is a fixed scale in the script). The arm covers only about a third of that before the next step, because the impedance control lags. So the real speed is roughly a third of the commanded one, and the motion feels slightly pulsed at 10 Hz.
+
+#### The 1 kHz loop: from joint targets to torques
+
+`franka_panda_client` runs [`control_callback`](../../fr3_test/fairo/polymetis/polymetis/src/clients/franka_panda_client/franka_panda_client.cpp#L132) every millisecond:
+
+| # | What happens | Code |
+|---|---|---|
+| 1 | Send the measured joint angles `q` and speeds `q̇` to `run_server` | [`updateServerCommand`](../../fr3_test/fairo/polymetis/polymetis/src/clients/franka_panda_client/franka_panda_client.cpp#L230) |
+| 2 | The server computes the torques from `q*`, `q` and `q̇` (formula below) and returns them | [`ControlUpdate`](../../fr3_test/fairo/polymetis/polymetis/src/polymetis_server.cpp#L146), [formula](../../fr3_test/fairo/polymetis/polymetis/python/torchcontrol/modules/feedback.py#L151) |
+| 3 | Near a position or speed limit, add torques that push back. Beyond the limit, stop the arm | [`checkStateLimits`](../../fr3_test/fairo/polymetis/polymetis/src/clients/franka_panda_client/franka_panda_client.cpp#L290) |
+| 4 | Clamp to 86 Nm (joints 1–4) and 11.5 Nm (joints 5–7). libfranka then sends the torques to the robot | [`postprocessTorques`](../../fr3_test/fairo/polymetis/polymetis/src/clients/franka_panda_client/franka_panda_client.cpp#L351), [limits](../../fr3_test/fairo/polymetis/polymetis/conf/robot_client/franka_hardware.yaml#L84) |
+
+```
+τ = Kp · (q* − q) − Kd · q̇ + Coriolis compensation
+Kp = Kq + JᵀKxJ        Kd = Kqd + JᵀKxdJ
+```
+`Kq` and `Kqd` are set in [teleop_sm_fr3.py](../src/real/teleop_sm_fr3.py#L669), `Kx` and `Kxd` in Polymetis' [franka_hardware.yaml](../../fr3_test/fairo/polymetis/polymetis/conf/robot_client/franka_hardware.yaml#L12). The FR3 compensates gravity itself.
+
+This loop is why timing matters so much in this document (§0.3, §1.4–1.6, §12.2): if too many of these 1 ms commands arrive late, the robot stops.
+
+#### The gripper: a separate path
+
+```
+SpaceMouse button ──► teleop_sm_fr3.py ──► gripper server (terminal 2, port 50052)
+                                              ──► franka_hand_client ──► Franka Hand
+```
+Each press toggles between closing (70 N) and opening to 6.5 cm ([`execute_gripper_action`](../src/real/teleop_sm_fr3.py#L769), then Polymetis' [`applyGripperCommand`](../../fr3_test/fairo/polymetis/polymetis/src/clients/franka_panda_client/franka_hand_client.cpp#L53)). The fingers start moving about 0.8 s after the press (measured 2026-11-24; the cause isn't confirmed).
+
+#### What gets recorded
+
+| | |
+|---|---|
+| **When** | Only steps with SpaceMouse or keyboard input, plus about 1.5 s after each gripper toggle. Pausing to think adds nothing to the demo |
+| **Per step** | Both images, the tip pose and velocity, the gripper width, and the action. The action is the move from step 3 plus the gripper command, not the joint targets or torques |
+| **Saved to** | `<save_dir>/<timestamp>.pkl`, only when you press `t` ([code](../src/real/teleop_sm_fr3.py#L945)). Pressing `n` discards the demo |
+
+A trained policy uses the same path: [minimal_fr3.py](../src/real/minimal_fr3.py#L571) takes the tip target from the policy instead of steps 2–4, limits its rotation per step, and continues from step 5.
+
+#### What runs where
+
+| Terminal | Program | Role |
+|---|---|---|
+| 1 | `launch_robot.py` | Starts `run_server` and `franka_panda_client`: the 1 kHz loop |
+| 2 | `launch_gripper.py` | Gripper server and client |
+| 3 | `meshcat-server` | 3D view of the target and current pose. It must run, or teleop hangs at startup; opening it in a browser is optional |
+| 4 | `teleop_sm_fr3.py` | The 10 Hz loop and the recording |
+
+Links to `rdt` and Polymetis code point into `~/fr3_test` (§0.2), so they only open on a PC with that folder next to `~/ResiP`. Line numbers are from 2026-12-18; if a link is off, search for the function name.
+
+#### Where it can break on an FR3
 
 | Risk | Why | Checked in |
 |---|---|---|
